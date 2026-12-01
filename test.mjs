@@ -67,6 +67,10 @@ function buildTurndown(imgMap) {
       return t ? `\n\n<p align="center">${t}</p>\n\n` : '';
     },
   });
+  td.addRule('rowless-table', {
+    filter: (node) => node.nodeName === 'TABLE' && node.rows.length === 0,
+    replacement: (content) => `\n\n${content}\n\n`,
+  });
   td.addRule('wechat-table-cell', {
     filter: ['th','td'],
     replacement: (content, node) =>
@@ -167,6 +171,14 @@ const cases = [
   ['mdnice hr', '<section data-role="hr"></section>', (o) => assert.ok(o.includes('---'))],
   ['table (WeChat style, p-wrapped cells)', '<table><thead></thead><tbody><tr><th style="x"><p><span leaf="">列A</span></p></th><th><p><span leaf="">列B</span></p></th></tr><tr><td><p><span leaf="">1</span></p></td><td><p><span leaf="">2</span></p></td></tr></tbody></table>',
     (o) => { assert.ok(o.includes('| 列A |列B |'), JSON.stringify(o)); assert.ok(o.includes('| --- |')); assert.ok(o.includes('| 1 |2 |')); }],
+  ['row-less <table> shells do not crash gfm', '<p>前文</p><table style="width: 100%"></table><table><tbody></tbody></table><p>后文</p>',
+    (o) => { assert.ok(o.includes('前文') && o.includes('后文')); assert.ok(!o.includes('<table'), JSON.stringify(o)); }],
+  ['row-less table keeps non-row text', '<p>前文</p><table><caption>表1 说明</caption></table><p>后文</p>',
+    (o) => assert.ok(o.includes('表1 说明'), JSON.stringify(o))],
+  ['empty tables around a real table leave it intact', '<table></table><table><thead><tr><th>甲</th><th>乙</th></tr></thead><tbody><tr><td><p>1</p></td><td><p>2</p></td></tr></tbody></table><table><tbody></tbody></table>',
+    (o) => { assert.ok(o.includes('| 甲 |乙 |'), JSON.stringify(o)); assert.ok(o.includes('| --- |')); assert.ok(o.includes('| 1 |2 |')); }],
+  ['table with rows but no header row still kept as html', '<p>前文</p><table><tbody><tr><td>1</td></tr></tbody></table><p>后文</p>',
+    (o) => assert.ok(o.includes('<table><tbody><tr><td>1</td></tr></tbody></table>'), JSON.stringify(o))],
   ['mp-voice placeholder', '<p>听这段：</p><mpvoice src="x"></mpvoice>', (o) => assert.ok(o.includes('（此段为语音，[原文查看](https://mp.weixin.qq.com/s/TEST)）'))],
   ['mpvideo placeholder', '<mpvideo src="x"></mpvideo>', (o) => assert.ok(o.includes('（此段为视频，[原文查看]'))],
   ['profile card removed', '<p>正文</p><mpprofile data-id="x"></mpprofile>', (o) => { assert.ok(!o.includes('mpprofile')); assert.ok(o.includes('正文')); }],

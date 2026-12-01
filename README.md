@@ -76,6 +76,7 @@ md 是干净的文本源(纯 markdown,不携带样式);HTML/PDF 不由 md 渲染
 | `<embed data-type="svg+xml">`(远程公式) | `![](assets/…svg)`(下载) | 预处理转 img |
 | `figcaption` / 启发式图名 | `<p align="center">…</p>` | turndown 规则 |
 | `th/td`(内容包块级元素) | 压平单行的 GFM 表格 | turndown 规则 |
+| 源码里无 `<tr>` 的空 `<table></table>` | 不输出(表内非行的文字按普通段落保留) | turndown 规则(gfm 的 table 规则和 keep 过滤器都直接读 `rows[0]`,空表抛 TypeError 使整篇中断;后加的规则先匹配,绕开 gfm 过滤器) |
 | `sup/sub/u/mark/kbd` | 保留 HTML 内联标签 | turndown 规则(去 md 转义) |
 | `s/strike/del` | `~~删除线~~` | turndown 规则 + gfm |
 | `mpvoice/mpvideo/mpaudio/video/audio` | `（此段为X，[原文查看](…)）` 占位 | 预处理(空元素会被 turndown blank 规则吞掉) |

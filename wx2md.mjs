@@ -366,6 +366,16 @@ function buildTurndown(imgMap) {
       return t ? `\n\n<p align="center">${t}</p>\n\n` : '';
     },
   });
+  // turndown-plugin-gfm's table rule and its keep filter both evaluate
+  // isHeadingRow(node.rows[0]) without checking that the table has a row, so a
+  // row-less <table></table> shell (published article source carries them)
+  // throws and aborts the whole conversion. Rules added after gfm are tried
+  // first: a table without rows is no GFM table — its contents, if any, pass
+  // through as ordinary blocks.
+  td.addRule('rowless-table', {
+    filter: (node) => node.nodeName === 'TABLE' && node.rows.length === 0,
+    replacement: (content) => `\n\n${content}\n\n`,
+  });
   // WeChat wraps cell contents in block elements (<p>/<section>), so the gfm
   // plugin emits newlines inside cells and GFM rows shatter. Flatten to one line.
   td.addRule('wechat-table-cell', {
