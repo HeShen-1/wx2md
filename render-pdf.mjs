@@ -5,7 +5,8 @@
 // must refresh their PDF through this script instead.
 //
 // Usage: node render-pdf.mjs '<article.md>' [out.pdf]
-// md 是唯一源:frontmatter 提供 title/account/author/date/source/fetched。
+// md 是唯一源:frontmatter 提供 title/account/author/date/source/fetched(非微信
+// 文章多一个 platform,页头的"公众号"随之换成"来源")。
 //
 // 与 wx2md.mjs 的差异(刻意为之):
 // - Obsidian callout(`> [!kind] title`)在 marked 里只是普通 blockquote,
@@ -140,7 +141,7 @@ const html = `<!doctype html>
 <header class="doc-head">
   <h1 class="doc-title">${escapeHtml(meta.title || '')}</h1>
   <div class="doc-meta">
-    ${meta.account ? `公众号：<b>${escapeHtml(meta.account)}</b>　` : ''}
+    ${meta.account ? `${meta.platform ? '来源' : '公众号'}：<b>${escapeHtml(meta.account)}</b>　` : ''}
     ${meta.author ? `作者：${escapeHtml(meta.author)}　` : ''}
     ${meta.date ? `发布：${escapeHtml(meta.date)}<br>` : '<br>'}
     ${url ? `原文：<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>${fetched ? `（抓取于 ${escapeHtml(fetched)}）` : ''}<br>` : ''}

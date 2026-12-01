@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Synthetic page for the generic fallback in sources.mjs: a host with no
+     entry in the site table, no <article>, a body marked with itemprop.
+     Every construct the fallback has to handle appears once. Image URLs point
+     at example.org; tests never fetch them. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hello world - Example Notes</title>
+<meta property="og:site_name" content="Example Notes">
+<meta name="author" content="Ada Lovelace">
+<script>window.tracking = {"pixel": "https://cdn.example.org/t.gif?tid=1", "cost": "$5"}</script>
+<style>.hidden { display: none }</style>
+</head>
+<body>
+<header class="site-header">
+  <a class="logo" href="/">Example Notes</a>
+  <nav><ul><li><a href="/">Home</a></li><li><a href="/about">About</a></li></ul></nav>
+  <div class="share-buttons"><a href="https://x.com/share">Share this post</a></div>
+</header>
+<main>
+  <div class="breadcrumbs"><a href="/">Home</a> › Posts</div>
+  <div class="post-header">
+    <span class="kicker">Notes</span>
+    <h1>Hello world</h1>
+    <div class="post-meta">Posted <time datetime="2024-03-06T08:00:00Z">March 6, 2024</time> by Ada</div>
+  </div>
+  <div id="content" itemprop="articleBody">
+    <p>First paragraph with a <a href="/relative/doc">relative link</a>, a <a href="//cdn.example.org/x">protocol-relative link</a>, an <a href="javascript:void(0)">inline link</a> and an anchor <a href="#section-2">jump</a>.</p>
+    <p>Currency: costs $5 and $10, save $200 today. Math: $x_1 + x_2$ and \(a&lt;b\).</p>
+    <p>Straddling math $n<em>i</em>$ and display:</p>
+    <div>
+    $$
+    \begin{aligned}
+    a &amp;= b \\
+    c &amp;= d
+    \end{aligned}
+    $$
+    </div>
+    <p>Script formula <script type="math/tex">E = mc^2</script> and display<script type="math/tex; mode=display">\sum_{i=1}^n i</script>in one paragraph.</p>
+    <p>KaTeX <span class="katex"><span class="katex-mathml"><math><semantics><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">x^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="strut"></span></span></span> and MathML <math alttext="y_3" display="block"><msup><mi>y</mi><mn>3</mn></msup></math>.</p>
+    <figure>
+      <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="/static/fig-1.png" alt="Figure one">
+      <figcaption>Figure one: <a href="/static/fig-1.png">full size</a></figcaption>
+    </figure>
+    <p><img class="emoji" src="https://cdn.example.org/emoji/smile.png" alt=":)"> smile <img src="https://cdn.example.org/t.gif?tid=1&amp;uid=2" width="1" height="1"> after</p>
+    <p><img src="https://cdn.example.org/lazy_placeholder.gif" data-lazy-src="https://cdn.example.org/real.jpg"> a picture whose src is a lazy placeholder</p>
+    <p><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E" alt=""></p>
+    <h2 id="section-2">Section two <a class="anchor" href="#section-2" aria-hidden="true">#</a></h2>
+    <h2 id="wrapped"><a class="header-anchor" href="#wrapped"><span>Wrapped heading</span></a></h2>
+    <p style="visibility:hidden">Revealed text</p>
+    <div hidden>Hidden panel text</div>
+    <span class="sr-only">Skip to content</span>
+    <p>Before code</p>
+    <pre><code class="hljs language-python">def f():
+    <span class="hljs-string">"a | b"</span>
+    return super()</code></pre>
+    <pre data-language="text">not really a language</pre>
+    <pre>
+┌─────┐
+│ raw │
+└─────┘</pre>
+    <pre>你好，世界。</pre>
+    <p>Code with <code>super()</code> and <samp>x_1</samp> and $not_math_here</p>
+    <p>MathJax svg <svg style="vertical-align: -0.186ex" xmlns="http://www.w3.org/2000/svg" width="1.929ex" height="1.686ex" role="img" focusable="false" viewBox="0 -750 852 750" data-latex="x" data-mml-node="math"><title>x</title><defs><path stroke-width="0" id="MJX-2-TEX-I-1D465" d="M52 289Q59 331 106 386T222 442"></path></defs><g stroke="currentColor" fill="currentColor" stroke-width="0" transform="scale(1,-1)"><g data-mml-node="math"><g data-mml-node="mi"><use data-c="1D465" xlink:href="#MJX-2-TEX-I-1D465"></use></g></g></g></svg> formula and a sprite icon <svg class="bi" width="16" height="16" viewBox="0 0 16 16"><use xlink:href="#bootstrap-icon-github"></use></svg> in one line</p>
+    <ul><li><label><input type="checkbox" checked> label wrapped task</label></li><li><label for="name">A bare form label</label></li></ul>
+    <p>Inline dollars that are prose $TIME_HOME, export $X</p>
+    <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" width="560" height="315"></iframe>
+    <iframe src="https://www.youtube-nocookie.com/embed/abc123" width="560" height="315"></iframe>
+    <iframe src="/local/player" width="560" height="315"></iframe>
+    <ul>
+      <li>Task <input type="checkbox" checked> done</li>
+      <li><svg width="16" height="16" viewBox="0 0 16 16"><path d="M0 0"></path></svg> icon item</li>
+    </ul>
+    <table>
+      <thead><tr><th>A</th><th>B</th></tr></thead>
+      <tbody><tr><td>1</td><td>2 | 3</td></tr></tbody>
+    </table>
+    <aside class="related-posts"><a href="/other">Related post title</a></aside>
+    <div class="author-box">About the author</div>
+    <div class="newsletter signup"><p>Subscribe to the newsletter</p></div>
+    <div class="comments"><p>A comment</p></div>
+    <svg width="400" height="120" viewBox="0 0 400 120"><rect width="400" height="120" fill="#eee"></rect><text x="10" y="60">diagram</text></svg>
+    <div class="shareholders-update">Real content whose class merely shares a word with "share"</div>
+    <p>Last paragraph</p>
+  </div>
+  <div class="post-tags"><a href="/tag/x">tag</a></div>
+</main>
+<footer class="site-footer">© Example Notes</footer>
+</body>
+</html>

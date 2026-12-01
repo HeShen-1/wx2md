@@ -77,8 +77,12 @@ function collectParts(node, parts) {
 }
 
 // Flatten one <code> element (any internal span/nesting) to plain text with
-// real newlines and repaired keyword spacing.
-function codeText(codeEl) {
+// real newlines. WeChat's re-serialisation strips whitespace-only text nodes
+// between keyword tokens and pads line ends, so by default the keyword spaces
+// are repaired and trailing blanks dropped. `verbatim` keeps the code exactly
+// as authored: other sources never lose those spaces, and the repair would
+// rewrite legal code there (`super()` → `super ()`).
+function codeText(codeEl, verbatim = false) {
   const parts = [];
   for (const child of codeEl.children || []) collectParts(child, parts);
   let text = '';
@@ -86,19 +90,27 @@ function codeText(codeEl) {
     const cur = parts[i];
     text += cur;
     const next = parts[i + 1];
-    if (!next || /\s$/.test(cur)) continue;
+    if (verbatim || !next || /\s$/.test(cur)) continue;
     if (CODE_KEYWORDS.has(cur) || SQL_KEYWORDS.has(cur)) {
       if (NEXT_SIGIL.test(next)) text += ' ';
     }
   }
-  return text.replace(/[ \t]+$/gm, '');
+  return verbatim ? text : text.replace(/[ \t]+$/gm, '');
 }
 
 /**
  * Normalise every <pre> under `root` to <pre><code>plain text</code></pre>.
  * `root` is any cheerio collection containing the pre elements.
+ *
+ * Options (default: the WeChat behaviour):
+ *   verbatim  true — keep the code text exactly as the page has it: no keyword
+ *                   repair, no trailing-blank trim, empty lines kept when
+ *                   joining one-<code>-per-line blocks, and a bare <pre> is
+ *                   always fenced instead of being turned back into a
+ *                   paragraph (that downgrade exists for WeChat promo footers)
  */
-export function normalizeCodeBlocks(root) {
+export function normalizeCodeBlocks(root, opts = {}) {
+  const verbatim = opts.verbatim === true;
   root.find('ul.code-snippet__line-index').remove();
   root.find('pre').each((_, el) => {
     const pre = root.find(el);
@@ -113,11 +125,12 @@ export function normalizeCodeBlocks(root) {
       const raw = pre.text().replace(/ /g, ' ').trim();
       if (!raw) {
         pre.remove(); // decoration or whitespace only
-      } else if (PROSE_MARK.test(raw)) {
+      } else if (!verbatim && PROSE_MARK.test(raw)) {
         pre.replaceWith(`<p>${escapeHtml(raw)}</p>`);
       } else {
+        const text = verbatim ? pre.text().replace(/ /g, ' ').replace(/\n+$/, '') : raw;
         pre.html('<code></code>');
-        pre.children('code').text(raw);
+        pre.children('code').text(text);
       }
       return;
     }
@@ -126,15 +139,15 @@ export function normalizeCodeBlocks(root) {
     pre.children(':not(code)').remove();
     if (codes.length === 1) {
       pre.html('<code></code>');
-      pre.children('code').text(codeText(codes.get(0)));
+      pre.children('code').text(codeText(codes.get(0), verbatim));
       return;
     }
     // one <code> per line: join with real newlines (empty <code> = markup
     // junk, not a blank code line)
     const text = codes
       .get()
-      .map((c) => codeText(c).replace(/[ \t]+$/g, ''))
-      .filter((l) => l.length > 0)
+      .map((c) => (verbatim ? codeText(c, true) : codeText(c).replace(/[ \t]+$/g, '')))
+      .filter((l) => verbatim || l.length > 0)
       .join('\n');
     pre.html('<code></code>');
     pre.children('code').text(text);

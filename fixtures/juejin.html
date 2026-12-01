@@ -1,0 +1,333 @@
+<!doctype html>
+<!-- Test fixture for test.mjs: trimmed copy of https://juejin.cn/post/7687893483974721587
+     (fetched 2026-12-01). Kept: JSON-LD + metas, the article title/author block, the first body blocks (blockquote, paragraphs, tables), a code block, an image with its caption, the 推荐阅读 links with their redirect links.
+     Dropped: scripts, stylesheets, links. Every kept block is cut to a short
+     excerpt, so nothing here is the full article. Images still point at the
+     real hosts; tests never fetch them. -->
+<html data-n-head-ssr="" lang="zh" data-n-head="%7B%22lang%22:%7B%22ssr%22:%22zh%22%7D%7D"><head>
+    <title>Agent 记忆系统的分层设计Agent 没有记忆时，每个新任务都像重新认识用户。 它不知道你之前定过什么规则，不知道哪 - 掘金</title><meta data-n-head="ssr" charset="utf-8"><meta data-n-head="ssr" name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover"><meta data-n-head="ssr" name="apple-itunes-app" content="app-id=987739104"><meta data-n-head="ssr" name="theme-color" content="#ffffff"><meta data-n-head="ssr" name="msapplication-TileColor" content="#da532c"><meta data-n-head="ssr" name="msvalidate.01" content="BADCF2429624CB0432BE8924E5343343"><meta data-n-head="ssr" name="google-site-verification" content="H_4N6FRhUA633zQuLcgQvaDDceBxlcb6vMSFXm5G4i8"><meta data-n-head="ssr" vmid="description" name="description" content="Agent 没有记忆时，每个新任务都像重新认识用户。 它不知道你之前定过什么规则，不知道哪些方案已经试过，也不知道上一个线程里留下了什么结论 …"><meta data-n-head="ssr" vmid="keywords" name="keywords" content="架构中文技术社区,前端开发社区,前端技术交流,前端框架教程,JavaScript 学习资源,CSS 技巧与最佳实践,HTML5 最新动态,前端工程师职业发展,开源前端项目,前端技术趋势"><meta data-n-head="ssr" name="pics-expire-time" content="1796093441"><script data-n-head="ssr" type="application/ld+json">[{"@context":"https://schema.org","@type":"BlogPosting","mainEntityOfPage":{"@type":"WebPage","@id":"https://juejin.cn/post/7687893483974721587"},"headline":"Agent 记忆系统的分层设计","description":"Agent 没有记忆时，每个新任务都像重新认识用户。 它不知道你之前定过什么规则，不知道哪些方案已经试过，也不知道上一个线程里留下了什么结论。结果就是重复确认、重复试错、决策漂移和不稳定执行。 记忆系","image":["https://p6-xtjj-sign.byteimg.com/tos-cn-i-73owjymdk6/7d26ad8f1d774959a70352f20759255b~tplv-73owjymdk …"],"author":{"@type":"Organization","name":"AI小老六"},"publisher":{"@type":"Organization","name":"掘金","logo":{"@type":"ImageObject","url":"//lf-web-assets.juejin.cn/obj/juejin-web/xitu_juejin_web/e08da34488b114bd4c665ba2fa520a31.svg"}},"datePublished":"2026-09-22T02:39:53+00:00","dateModified":"2026-09-22T03:46:40+00:00"},{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","name":"稀土掘金","position":1,"item":"https://juejin.cn"},{"@type":"ListItem","name":"人工智能","position":2,"item":"https://juejin.cn/ai"},{"@type":"ListItem","name":"文章","position":3}]}]</script>
+  </head>
+  <body>
+    <div data-server-rendered="true" id="__nuxt"><div id="__layout"><div id="juejin"><div data-v-539963b4="" data-v-5a8b655c=""><div class="view-container" data-v-539963b4=""><!---->   <main class="container main-container" style="max-width:1140px;" data-v-539963b4=""><div class="view column-view post-view" data-v-539963b4="" data-v-5a8b655c=""><!----> <div class="main-area article-area" data-v-539963b4="" data-v-5a8b655c=""><article itemscope="itemscope" itemtype="http://schema.org/Article" data-entry-id="7687893483974721587" data-draft-id="7687889935845261362" data-original-type="0" class="article" data-v-5a8b655c=""><!----> <meta itemprop="headline" content="Agent 记忆系统的分层设计"> <meta itemprop="keywords" content="架构"> <meta itemprop="datePublished" content="2026-09-22T02:39:53.000Z"> <meta itemprop="image" content="https://p1-jj.byteimg.com/tos-cn-i-t2oaga2asx/gold-assets/icon/icon-128.png~tplv-t2oaga2asx-image.image"> <div itemprop="author" itemscope="itemscope" itemtype="http://schema.org/Person"><meta itemprop="name" content="AI小老六"> <meta itemprop="url" content="https://juejin.cn/user/3014174775465739"></div> <div itemprop="publisher" itemscope="itemscope" itemtype="http://schema.org/Organization"><meta itemprop="name" content="掘金"> <div itemprop="logo" itemscope="itemscope" itemtype="https://schema.org/ImageObject"><meta itemprop="url" content="https://p1-jj.byteimg.com/tos-cn-i-t2oaga2asx/gold-assets/icon/icon-white-180.png~tplv-t2oaga2asx-image.image"> <meta itemprop="width" content="180"> <meta itemprop="height" content="180"></div></div> <h1 class="article-title" data-v-5a8b655c="">
+            Agent 记忆系统的分层设计
+            <!----> <!----></h1> <div class="author-info-block block-hidden" data-v-5a8b655c=""><div class="author-info-box" data-v-5a8b655c=""><div class="author-name" data-v-5a8b655c=""><a href="/user/3014174775465739/posts" target="_blank" rel="" class="jj-link username username ellipsis" data-v-65b50b51="" data-v-292f6e48="" data-v-5a8b655c=""><span class="name" style="max-width:160px;" data-v-65b50b51="" data-v-292f6e48="">
+    AI小老六
+  </span> <!----> <!----> <!----> </a></div> <div class="meta-box" data-v-5a8b655c=""><time datetime="2026-09-22T02:39:53.000Z" title="Tue Sep 22 2026 02:39:53 GMT+0000 (Coordinated Universal Time)" class="time" data-v-5a8b655c="">
+                    2026-09-22
+                  </time> <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="read-icon" data-v-5a8b655c=""><path d="M7.90078 2.80078C4.49278 2.80078 1.74745 6.11672 0.800781 7.77469C1.74745 9.58339 4.49278 13.2008 7.90078 13.2008C11.3088 13.2008 14.0541 9.58339 15.0008 7.77469C14.0541 6.11672 11.3088 2.80078 7.90078 2.80078Z" stroke="currentColor" data-v-5a8b655c=""></path><circle cx="7.89922" cy="8.00078" r="2.2" stroke="currentColor" data-v-5a8b655c=""></circle></svg> <span class="views-count" data-v-5a8b655c="">
+                    72
+                  </span> <span class="read-time" data-v-5a8b655c=""><svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" data-v-5a8b655c=""><rect width="16" height="16" fill="none" data-v-5a8b655c=""></rect><circle cx="8" cy="8" r="5.65625" stroke="#8A919F" data-v-5a8b655c=""></circle><path d="M7.69141 5.18652V8.30924H10.8141" stroke="#8A919F" stroke-linecap="round" stroke-linejoin="round" data-v-5a8b655c=""></path></svg>
+                    阅读10分钟
+                  </span> <!----></div></div> <div style="flex:1;" data-v-5a8b655c=""></div> <!----> <!----></div> <!----> <!----> <!----> <!----> <div id="article-root" itemprop="articleBody" class="main" data-v-5a8b655c=""><div class="article-viewer markdown-body cache result"><blockquote>
+<p>Agent 记忆不该只是聊天记录压缩，而要分清任务、用户、历史事实和可复用能力的权威层级。</p>
+<p>从 L0 到 L4 拆解工作记忆、长期记忆和 Skill 治理边界</p>
+</blockquote>
+<p>Agent 没有记忆时，每个新任务都像重新认识用户。</p>
+<p>它不知道你之前定过什么规则，不知道哪些方案已经试过，也不知道上一个线程里留下了什么结论。结果就是重复确认、重复试错、决策漂移和不稳定执行。</p>
+<p>记忆系统的目标，是在正确时机，把正确层级的记忆交给正确的 Agent。保存聊天记录只是原料，不是结果。</p>
+<p>一个可用的记忆系统，至少要同时处理任务连续性、用户连续性和能力连续性。
+<img src="http://openwrite.cn/uploads/21331/66888/f9052e88-3215-447a-89b4-e99442bed182.png" alt="inline-01.png" loading="lazy"></p>
+<p><em>图：分层记忆要先按权威性和作用域摆正位置</em></p>
+<h2 data-id="heading-0">记忆让 Agent 从一次性执行器变成协作系统</h2>
+<p>没有外部记忆时，模型只处理当前窗口。</p>
+<p>窗口里有什么，它就知道什么。窗口外发生过的决策、失败、偏好和规则，如果没有被重新注入，它就近似不知道。</p>
+<p>这会带来四类问题：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<table><thead><tr><th>问题</th><th>表现</th><th>需要的记忆</th></tr></thead><tbody><tr><td>任务中断后难恢复</td><td>忘记进度、重复调用工具、重新分析旧问题</td><td>工作记忆</td></tr><tr><td>用户反复说明偏好</td><td>每次都问语言、格式、权限和业务口径</td><td>显式长期记忆</td></tr><tr><td>历史事实会变化</td><td>旧偏好继续生效，新决策没有覆盖旧决策</td><td>隐式长期记忆</td></tr><tr><td>同类任务反复踩坑</td><td>工具参数、失败路径和验证方式无法复用</td><td>程序性记忆</td></tr></tbody></table>
+<p>记忆的价值取决于使用时机：该用时能用，不该用时不污染当前任务。</p>
+<hr>
+<h2 data-id="heading-1">四类记忆不要混成一层</h2>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<pre><code class="hljs language-json" lang="json"><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">"problem_signature"</span><span class="hljs-punctuation">:</span> <span class="hljs-string">"适用的问题类型"</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">"preconditions"</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">"前置条件"</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">"recommended_steps"</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">"推荐步骤"</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">"avoid_steps"</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">"已验证无效或高风险的步骤"</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">"validation"</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">"结果验证方法"</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">"confidence"</span><span class="hljs-punctuation">:</span> <span class="hljs-number">0.8</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>记忆让 Agent 变聪明的前提，是它始终可解释、可撤回、可治理。</p>
+<p>否则，记住得越多，错得越稳定。</p>
+<h2 data-id="heading-12">推荐阅读</h2>
+<p><a href="https://link.juejin.cn?target=https%3A%2F%2Fmp.weixin.qq.com%2Fs%3F__biz%3DMzg2OTcxMDIzNA%3D%3D%26mid%3D2247484642%26idx%3D1%26sn%3D973edb04c8a6b7abd828f33c1c529170%26scene%3D21" target="_blank" title="https://mp.weixin.qq.com/s?__biz=Mzg2OTcxMDIzNA==&amp;mid=2247484642&amp;idx=1&amp;sn=973edb04c8a6b7abd828f33c1c529170&amp;scene=21" ref="nofollow noopener noreferrer">大模型迎合评测要测什么</a></p>
+<p><a href="https://link.juejin.cn?target=https%3A%2F%2Fmp.weixin.qq.com%2Fs%3F__biz%3DMzg2OTcxMDIzNA%3D%3D%26mid%3D2247484641%26idx%3D1%26sn%3D79545938f13740d1495cfb67c9667ad3%26scene%3D21" target="_blank" title="https://mp.weixin.qq.com/s?__biz=Mzg2OTcxMDIzNA==&amp;mid=2247484641&amp;idx=1&amp;sn=79545938f13740d1495cfb67c9667ad3&amp;scene=21" ref="nofollow noopener noreferrer">Agent 边界不能只写在提示词里</a></p>
+<p><a href="https://link.juejin.cn?target=https%3A%2F%2Fmp.weixin.qq.com%2Fs%3F__biz%3DMzg2OTcxMDIzNA%3D%3D%26mid%3D2247484640%26idx%3D1%26sn%3Dd913ed34edb4c791c5fcb40fd385105e%26scene%3D21" target="_blank" title="https://mp.weixin.qq.com/s?__biz=Mzg2OTcxMDIzNA==&amp;mid=2247484640&amp;idx=1&amp;sn=d913ed34edb4c791c5fcb40fd385105e&amp;scene=21" ref="nofollow noopener noreferrer">Agent 记忆系统难在取舍</a></p>
+<p><a href="https://link.juejin.cn?target=https%3A%2F%2Fmp.weixin.qq.com%2Fs%3F__biz%3DMzg2OTcxMDIzNA%3D%3D%26mid%3D2247484639%26idx%3D1%26sn%3D659127f2a207c94c1f2ac654d6e5eaf7%26scene%3D21" target="_blank" title="https://mp.weixin.qq.com/s?__biz=Mzg2OTcxMDIzNA==&amp;mid=2247484639&amp;idx=1&amp;sn=659127f2a207c94c1f2ac654d6e5eaf7&amp;scene=21" ref="nofollow noopener noreferrer">数字分身 Agent 的工程内核</a></p>
+<p><a href="https://link.juejin.cn?target=https%3A%2F%2Fmp.weixin.qq.com%2Fs%3F__biz%3DMzg2OTcxMDIzNA%3D%3D%26mid%3D2247484610%26idx%3D1%26sn%3De00e7854dd5aff91e0d7e3b5ff6a9b74%26scene%3D21" target="_blank" title="https://mp.weixin.qq.com/s?__biz=Mzg2OTcxMDIzNA==&amp;mid=2247484610&amp;idx=1&amp;sn=e00e7854dd5aff91e0d7e3b5ff6a9b74&amp;scene=21" ref="nofollow noopener noreferrer">“你是专家”这句 Prompt 该删了吗</a></p></div></div></article> <div class="article-end" data-v-539963b4="" data-v-5a8b655c=""><div class="rank-entry-bottom" data-v-539963b4="" data-v-5a8b655c=""><!----></div> <div class="tag-list-box" data-v-539963b4="" data-v-5a8b655c=""><!----><!----><!----></div></div> <!----><!----><!----><!----><!----></div> <div id="sidebar-container" class="sidebar article-sidebar" data-v-4ed317c2="" data-v-5a8b655c=""><div class="sidebar-block author-block author-block-container pure" data-v-7e7e812a="" data-v-1902877e="" data-v-4ed317c2=""><a href="/user/3014174775465739/posts" target="_blank" rel="" class="jj-link user-item item" data-v-65b50b51="" data-v-1902877e=""><div class="avatar jj-avatar avatar" data-v-03256cc6="" data-v-1902877e=""><img loading="eager" src="https://p26-passport.byteacctimg.com/img/user-avatar/cffa7f9378cef213e344f9c7c815e015~200x200.awebp" alt="avatar" class="lazy avatar-img immediate" data-v-5244ef91="" data-v-03256cc6=""> </div> <div class="info-box" style="visibility:hidden;" data-v-65b50b51="" data-v-1902877e=""><span to="[object Object]" blank="true" class="username" data-v-292f6e48="" data-v-1902877e=""><span class="name" style="max-width:128px;" data-v-292f6e48="">
+    AI小老六
+  </span> <span to="" blank="true" class="rank" data-v-23743940="" data-v-292f6e48=""><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADwAAAA8AQMAAAAAMksxAAAAA1BMVEUAAACnej3aAAAAAXRSTlMAQObYZgAAAA5JREFUKM9jGAWjAAcAAAIcAAE27nY6AAAAAElFTkSuQmCC" alt="创作等级LV.3" title="创作等级LV.3" class="lazy" style="aspect-ratio:NaN;" data-v-5244ef91="" data-v-23743940=""></span> <!----> <!----> </span> <div title="Agent 开发工程师 @字节跳动" class="position" data-v-65b50b51="" data-v-1902877e="">
+        Agent 开发工程师 @字节跳动
+      </div> <div class="extra-container" data-v-65b50b51="" data-v-1902877e=""><!----> </div></div></a> <div class="count-container" data-v-7e7e812a="" data-v-1902877e=""><a href="/user/3014174775465739/posts" target="_blank" rel="" class="jj-link stat-item item" data-v-65b50b51="" data-v-1902877e=""><div class="count" style="display:none;" data-v-65b50b51="" data-v-1902877e="">
+        149
+      </div> <div data-v-65b50b51="" data-v-1902877e="">文章</div></a> <a href="/user/3014174775465739/posts" target="_blank" rel="" class="jj-link stat-item item" data-v-65b50b51="" data-v-1902877e=""><div class="count" style="display:none;" data-v-65b50b51="" data-v-1902877e="">
+        15k
+      </div> <div data-v-65b50b51="" data-v-1902877e="">阅读</div></a> <a href="/user/3014174775465739/followers" target="_blank" rel="" class="jj-link stat-item item" data-v-65b50b51="" data-v-1902877e=""><div class="count" style="display:none;" data-v-65b50b51="" data-v-1902877e="">
+        5
+      </div> <div data-v-65b50b51="" data-v-1902877e="">粉丝</div></a></div> <div class="operate-btn hidden" style="position:relative;z-index:2;min-height:36px;" data-v-7e7e812a="" data-v-1902877e=""><!----><!----><!----></div> <!----></div> <div class="sticky-block-box" data-v-4ed317c2=""> <!----> <!----> <div class="adverts-list" data-v-0eca8145="" data-v-4ed317c2=""></div> <!----> <!----></div> <!----></div> <!----> <!----> <div id="article-suspended-panel" data-v-539963b4="" data-v-5a8b655c=""></div> <!----></div> <!----><!----><!----><!----><!----><!----><!----></main> <!----></div> <!----></div> <!----> <div class="global-component-box"><!----></div> <!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----> <!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----></div></div></div>
+  
+
+</body></html>

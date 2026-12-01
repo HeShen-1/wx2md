@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-// Fixture test for the wx2md turndown rules — covers the full tag map,
-// independent of any single real article. Run: node test.mjs
+// Fixture test for wx2md — covers the full WeChat tag map (mirrored rules,
+// independent of any single real article) and, at the bottom, the real
+// pipeline over saved pages for every other source. Run: node test.mjs
 import { strict as assert } from 'node:assert';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import * as cheerio from 'cheerio';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { normalizeCodeBlocks } from './code-blocks.mjs';
 import { inferCodeLang, inferCodeLangs } from './code-lang.mjs';
 
@@ -383,6 +388,358 @@ for (const [name, md, check] of docCases) {
   }
 }
 
+// ------------------------------------------------------- other sources ----
+// Everything above mirrors the WeChat rules. The cases below run the REAL
+// pipeline: run() from wx2md.mjs over the saved pages in fixtures/, with the
+// network stubbed out — the stub serves the page for the article URL and a
+// synthetic image (whose real format the host decides, as in production:
+// a `.png` path on Meituan or InfoQ serves WebP) for every other request.
+// WX2MD_OUT must be set before wx2md.mjs is imported: the "no --out" cases
+// below rely on its default root, which must never be the real vault — an
+// exported WX2MD_OUT is ignored here for that reason. The temp vault mirrors
+// the real layout (<root>/AI文章/微信公众号) so the sibling folders other
+// sources get (掘金, InfoQ, …) land inside the temp directory too.
+const ROOT = mkdtempSync(path.join(tmpdir(), 'wx2md-test-'));
+const CLEANUP = [ROOT]; // removed after the last case
+const VAULT = path.join(ROOT, 'vault', 'AI文章', '微信公众号');
+mkdirSync(VAULT, { recursive: true }); // the WeChat folder exists, as in the real vault
+process.env.WX2MD_OUT = VAULT;
+const FIX = (f) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8');
+const nsp = (s) => (s || '').replace(/\s/g, '').length;
+const MAGIC = {
+  png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  jpg: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  webp: Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]),
+};
+const IMAGE_KIND = (url) => (/\.(jpe?g)([?#]|$)/i.test(url) ? 'jpg' : /\.(webp)([?#]|$)/i.test(url) || /[?&]fm=webp/.test(url) ? 'webp' : 'png');
+
+/**
+ * One conversion with the network stubbed. Returns what the run produced:
+ * { code, log, requests, rendered, dir, out, md, html, assets, entries }.
+ * `defaultRoot: true` omits --out, so the article lands where it would for a
+ * real user (the vault folder for WeChat, a sibling of it for other sources).
+ * `finalUrl` emulates a redirect.
+ */
+async function convert({ file, html, url, finalUrl, args = [], serve = {}, fail = () => false, pdf = false, defaultRoot = false }) {
+  const out = path.join(ROOT, `out-${CLEANUP.length}`);
+  CLEANUP.push(out);
+  const siblings = path.dirname(VAULT);
+  const known = new Set([...readdirSync(siblings), ...readdirSync(VAULT)]);
+  const log = [];
+  const requests = [];
+  const rendered = [];
+  const fetchStub = async (u, init = {}) => {
+    const target = String(u);
+    requests.push({ url: target, headers: init.headers || {} });
+    if (target === url) {
+      const page = new Response(html ?? FIX(file), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      if (finalUrl) Object.defineProperty(page, 'url', { value: finalUrl }); // what fetch reports after a redirect
+      return page;
+    }
+    if (fail(target)) return new Response('nope', { status: 404 });
+    const kind = serve[new URL(target).hostname] || IMAGE_KIND(target);
+    const body = Buffer.concat([MAGIC[kind], createHash('sha256').update(target).digest(), Buffer.alloc(200, 1)]);
+    return new Response(body, { status: 200, headers: { 'content-type': `image/${kind}` } });
+  };
+  const logger = { log: (l) => log.push(String(l)), warn: (l) => log.push(String(l)), error: (l) => log.push(String(l)) };
+  const code = await run(defaultRoot ? [url, ...args] : [url, '--out', out, ...args], {
+    fetch: fetchStub,
+    now: new Date('2026-12-01T00:00:00Z'),
+    log: logger,
+    // the HTML is only written on a PDF run: a stand-in renderer avoids the browser
+    renderPdf: async (h, p) => { rendered.push([h, p]); },
+  });
+  const dir = (log.find((l) => l.startsWith('out    : ')) || '').slice('out    : '.length); // the run reports it
+  const files = dir && existsSync(dir) ? readdirSync(dir) : [];
+  const read = (ext) => (files.includes(path.basename(dir) + ext) ? readFileSync(path.join(dir, path.basename(dir) + ext), 'utf8') : '');
+  return {
+    code, log, requests, rendered, dir, out,
+    md: read('.md'),
+    html: read('.html'),
+    assets: files.includes('assets') ? readdirSync(path.join(dir, 'assets')).sort() : [],
+    // what the run created: entries of --out, or new folders around the vault
+    entries: defaultRoot
+      ? [...readdirSync(siblings), ...readdirSync(VAULT)].filter((e) => !known.has(e))
+      : existsSync(out) ? readdirSync(out) : [],
+  };
+}
+// The WeChat golden files carry the date they were generated; only the
+// `fetched` date and the "抓取于" header may differ between two runs.
+const undated = (s) => s.replace(/^fetched: .*$/m, 'fetched: X').replace(/（抓取于 \d{4}-\d{2}-\d{2}）/g, '（抓取于 X）');
+const hasLine = (md, line) => md.split('\n').includes(line);
+const WX = 'https://mp.weixin.qq.com/s/tfTjNsRMB3EpHmQpBaOkgw';
+const failMissing = (u) => /missing_image/.test(u);
+
+const e2eCases = [
+  ['WeChat fixture converts exactly as before (golden md + html from the build before multi-source)', async () => {
+    const r = await convert({ file: 'wechat/sample.html', url: WX, fail: failMissing, pdf: true });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.equal(undated(r.md), undated(FIX('wechat/expected.md')), 'markdown drifted from the pre-change output');
+    assert.equal(undated(r.html), undated(FIX('wechat/expected.html')), 'html drifted from the pre-change output');
+    assert.deepEqual(r.assets, ['formula-001.svg', 'img-001.png', 'img-002.png', 'img-003.png', 'img-004.png', 'img-005.svg', 'img-006.png', 'img-007.jpg'], 'failed image not written');
+    assert.ok(!/^platform:/m.test(r.md), 'no platform key for WeChat');
+    assert.ok(hasLine(r.md, 'account: "HelloTech技术派"') && hasLine(r.md, 'author: "Yezhiwei"') && hasLine(r.md, 'date: 2025-07-14'));
+    assert.ok(r.html.includes('公众号：<b>HelloTech技术派</b>') && !r.html.includes('wx-math') && !r.html.includes('<html lang="en'));
+    assert.ok(r.log.some((l) => l.includes('image failed, keeping remote URL')), 'failed download is reported');
+    assert.equal(r.requests.length, 11, 'page + 7 images + 3 attempts for the failing one');
+    assert.ok(r.requests.every((q) => q.headers.Referer === 'https://mp.weixin.qq.com/'), 'every WeChat request keeps the WeChat Referer');
+    assert.equal(r.rendered.length, 1, 'pdf step reached');
+  }],
+  ['WeChat URL without #js_content still fails with the original error', async () => {
+    const r = await convert({ html: '<html><body><div>环境异常</div></body></html>', url: 'https://mp.weixin.qq.com/s/verify' });
+    assert.equal(r.code, 2);
+    assert.match(r.log.join('\n'), /#js_content not found/);
+    assert.deepEqual(r.entries, [], 'nothing written');
+  }],
+  ['a page without an article body exits 2 and writes nothing', async () => {
+    const r = await convert({ html: '<html><body><main><h1>Site</h1><p>Short.</p></main></body></html>', url: 'https://example.org/' });
+    assert.equal(r.code, 2);
+    assert.match(r.log.join('\n'), /ERROR: no article found on example\.org/);
+    assert.deepEqual(r.entries, [], 'no output directory');
+  }],
+  ['a site front page is not an article', async () => {
+    const r = await convert({ file: 'generic.html', url: 'https://notes.example.org/', args: ['--no-pdf'] });
+    assert.equal(r.code, 2);
+    assert.match(r.log.join('\n'), /site front page, not an article/);
+    assert.deepEqual(r.entries, []);
+  }],
+  ['default output root: WeChat stays in the vault folder, other sources go to a sibling per channel', async () => {
+    const base = path.dirname(VAULT);
+    for (const [file, url, folder] of [
+      ['wechat/sample.html', WX, path.basename(VAULT)],
+      ['meituan.html', 'https://tech.meituan.com/2026/11/17/Agent-Evaluation-White-Paper-02.html', '美团技术团队'],
+      ['juejin.html', 'https://juejin.cn/post/7687893483974721587', '掘金'],
+      ['infoq.html', 'https://www.infoq.cn/article/e0aglHW78pZuik3CWqdo', 'InfoQ'],
+      ['anthropic.html', 'https://www.anthropic.com/research/effective-context-engineering-for-ai-agents', '英文博客'],
+      ['lilianweng.html', 'https://lilianweng.github.io/posts/2026-07-04-harness/', '英文博客'],
+      ['generic.html', 'https://notes.example.org/2024/03/05/hello', '网页'],
+    ]) {
+      const r = await convert({ file, url, args: ['--no-pdf'], defaultRoot: true });
+      assert.equal(r.code, 0, `${file}: ${r.log.join('\n')}`);
+      assert.equal(path.dirname(r.dir), path.join(base, folder), `${file} → ${folder}`);
+    }
+    assert.deepEqual(readdirSync(base).sort(), ['InfoQ', '英文博客', '微信公众号', '美团技术团队', '掘金', '网页'].sort(), 'exactly the expected sibling folders');
+  }],
+  ['--out <dir> is honoured for every source; platform is the last frontmatter key', async () => {
+    const r = await convert({ file: 'juejin.html', url: 'https://juejin.cn/post/7687893483974721587', args: ['--no-pdf'] });
+    assert.equal(path.dirname(r.dir), r.out, 'directly under --out');
+    assert.deepEqual(
+      r.md.split('\n---\n')[0].split('\n'),
+      ['---', 'title: "Agent 记忆系统的分层设计"', 'account: "AI小老六"', 'date: 2026-09-22', 'fetched: 2026-12-01', 'source: https://juejin.cn/post/7687893483974721587', 'platform: "掘金"'],
+      'key order: title, account, author, date, fetched, source, platform',
+    );
+    assert.deepEqual(readdirSync(r.out).length && ['--out'], ['--out'], 'output root used');
+  }],
+  ['Meituan: publication as account, team as author, header/sidebar dropped, WebP saved under its real type', async () => {
+    const url = 'https://tech.meituan.com/2026/11/17/Agent-Evaluation-White-Paper-02.html';
+    const r = await convert({ file: 'meituan.html', url, serve: { 'p0.meituan.net': 'webp' }, args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const line of ['title: "《Agent评测白皮书》系列02：商家 AI 助手的评测与优化闭环实践"', 'account: "美团技术团队"', 'author: "图灵评测×商增"', 'date: 2026-11-17', `source: ${url}`, 'platform: "美团技术团队"']) assert.ok(hasLine(r.md, line), line);
+    assert.ok(bodyOf(r.md).startsWith('\n# 《Agent评测白皮书》系列02：商家 AI 助手的评测与优化闭环实践\n\n《Agent评测白皮书》系列关注'), 'title once, then the article');
+    for (const chrome of ['图灵评测×商增', 'LongCat广告', '微信扫码关注', '技术招聘', 'Agent评测大模型']) assert.ok(!bodyOf(r.md).includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(hasLine(r.md, '## 一、背景') && !r.md.includes('](#一、背景)'), 'heading text unwrapped from its anchor');
+    assert.ok(r.md.includes('[Agent评测全览](https://tech.meituan.com/2026/09/10/Agent-Evaluation-White-Paper-01.html)'), 'root-relative link made absolute');
+    assert.ok(hasLine(r.md, '<div align="center"><img src="assets/img-001.webp" alt=""></div>') && r.assets.includes('img-001.webp'), 'WebP bytes under a .png URL saved as .webp');
+    assert.ok(r.requests.every((q) => !q.headers.Referer), 'no WeChat Referer');
+    assert.ok(hasLine(r.log.join('\n'), 'platform: 美团技术团队'), 'console summary names the platform');
+  }],
+  ['Juejin: poster as account, tables and code kept, redirect links unwrapped', async () => {
+    const r = await convert({ file: 'juejin.html', url: 'https://juejin.cn/post/7687893483974721587', args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.ok(!/^author:/m.test(r.md), 'author equals account → not written');
+    for (const row of ['| 问题 |表现 |需要的记忆 |', '| --- | --- | --- |', '| 任务中断后难恢复 |忘记进度、重复调用工具、重新分析旧问题 |工作记忆 |']) assert.ok(hasLine(r.md, row), row);
+    assert.ok(r.md.includes('```json\n{\n  "problem_signature"'), 'declared language on the fence');
+    assert.ok(r.md.includes('<div align="center"><img src="assets/img-001.png" alt="inline-01.png"></div>\n\n*图：分层记忆要先按权威性和作用域摆正位置*'), 'image then its caption');
+    assert.ok(!r.md.includes('link.juejin.cn') && r.md.includes('[大模型迎合评测要测什么](https://mp.weixin.qq.com/s?__biz=Mzg2OTcxMDIzNA==&mid=2247484642'), 'redirector links point at the target');
+    for (const chrome of ['Agent 开发工程师', '@字节跳动', 'GMT+0000']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(r.requests.some((q) => q.url === 'http://openwrite.cn/uploads/21331/66888/f9052e88-3215-447a-89b4-e99442bed182.png'), 'http image URL fetched as given');
+  }],
+  ['InfoQ: byline row, AI summary and the 会议推荐 promo left out', async () => {
+    const r = await convert({ file: 'infoq.html', url: 'https://www.infoq.cn/article/e0aglHW78pZuik3CWqdo', serve: { 'static001.geekbang.org': 'webp' }, args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const line of ['title: "智能互动 Agent 在快手商业场景的落地实践"', 'account: "InfoQ"', 'author: "邱慧"', 'date: 2026-11-13', 'platform: "InfoQ"']) assert.ok(hasLine(r.md, line), line);
+    for (const chrome of ['会议推荐', '报名立减', 'AI摘要', '不可能三角”中寻求平衡', '罗燕珊', '本文字数', '阅读完需', '创作场景']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(r.md.includes('随着大语言模型能力的持续演进'), 'article body present');
+    assert.ok(r.assets.length === 1 && r.assets[0] === 'img-001.webp' && r.md.includes('assets/img-001.webp'), 'only article images, poster excluded');
+  }],
+  ['InfoQ: an author bio at the end stays, a promo tail goes, a long tail under a promo label stays', async () => {
+    const url = 'https://www.infoq.cn/article/TESTPROMO';
+    const head = '<html lang="zh-CN"><body><meta property="og:title" content="测试文章"><div class="article-widget-head"><h1 class="article-title">测试文章</h1></div><article><div><div class="ProseMirror">';
+    const tail = '</div></div></article></body></html>';
+    const intro = '<p>这是一段足够长的正文，用来让容器通过"有正文"的判断：' + '正文内容。'.repeat(20) + '</p>';
+    const bio = '<p><strong>作者介绍</strong></p><p>张三，某公司工程师，长期从事 Agent 相关工作。</p>';
+    const promo = '<p>会议推荐</p><img src="https://static001.geekbang.org/infoq/aa/poster.png"><p>12 月 18–19 日，某大会将在北京举办，现在报名立减 1000 元。</p>';
+    const long = '<p>活动推荐</p><p>' + '作者自己写的很长的一段推荐文字。'.repeat(100) + '</p>';
+    const a = await convert({ html: `${head}${intro}${bio}${tail}`, url, args: ['--no-pdf'] });
+    assert.equal(a.code, 0, a.log.join('\n'));
+    assert.ok(a.md.includes('作者介绍') && a.md.includes('张三'), 'author bio kept');
+    const b = await convert({ html: `${head}${intro}${promo}${tail}`, url, args: ['--no-pdf'] });
+    assert.ok(b.md.includes('正文内容') && !b.md.includes('会议推荐') && !b.md.includes('报名立减') && b.assets.length === 0, 'promo cut, poster not downloaded');
+    const c = await convert({ html: `${head}${intro}${long}${tail}`, url, args: ['--no-pdf'] });
+    assert.ok(c.md.includes('活动推荐') && c.md.includes('作者自己写的很长的一段推荐文字。'), 'a long tail is still the author\'s text');
+  }],
+  ['Anthropic: og/JSON-LD metadata, team byline, related panel and TOC dropped, acknowledgements kept', async () => {
+    const r = await convert({ file: 'anthropic.html', url: 'https://www.anthropic.com/research/effective-context-engineering-for-ai-agents', pdf: true });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const line of ['title: "Effective context engineering for AI agents"', 'account: "Anthropic"', 'author: "Engineering"', 'date: 2025-09-29', 'platform: "Anthropic"']) assert.ok(hasLine(r.md, line), line);
+    for (const chrome of ['Related articles', 'View more', 'Context engineering vs. prompt engineering01', 'Code execution with MCP', 'Sep 29, 2025', 'Published']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(hasLine(r.md, '## Authors & acknowledgements') && r.md.includes("Written by Anthropic's Applied AI team"), 'acknowledgements are content');
+    assert.ok(r.md.includes('<div align="center"><img src="assets/img-001.webp" alt="Prompt engineering vs. context engineering"></div>\n\n<p align="center">In contrast to the discrete task'), 'figure + caption');
+    assert.ok(r.md.includes('[memory and context …](https://platform.claude.com/cookbook/tool-use-memory-cookbook)'), 'links absolute');
+    assert.ok(r.html.startsWith('<!doctype html>\n<html lang="en">'), 'page language in the saved html');
+    assert.ok(r.html.includes('来源：<b>Anthropic</b>') && r.html.includes('作者：Engineering') && !r.html.includes('公众号：'), 'source label instead of 公众号');
+    assert.ok(r.html.includes('.wx-math-display') && r.html.includes('img[data-wx-inline]'), 'fallback stylesheet for pages without inline styles');
+    assert.ok(r.html.includes('src="assets/img-001.webp"') && !r.html.includes('assets.claude.com') && !r.html.includes('srcset'), 'images localised, srcset dropped');
+    assert.ok(r.log.some((l) => l.startsWith('html   : ')) && r.rendered.length === 1, 'html written and pdf step reached');
+    assert.ok(r.requests.every((q) => !q.headers.Referer), 'no WeChat Referer');
+  }],
+  ['OpenAI: no date or author invented, code verbatim with its declared language', async () => {
+    const url = 'https://developers.openai.com/cookbook/examples/agents_sdk/context_personalization';
+    const r = await convert({ file: 'openai.html', url, args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const line of ['title: "Context Engineering for Personalization - State Management with Long-Term Memory Notes"', 'account: "OpenAI"', 'fetched: 2026-12-01', `source: ${url}`, 'platform: "OpenAI"']) assert.ok(hasLine(r.md, line), line);
+    assert.ok(!/^date:/m.test(r.md) && !/^author:/m.test(r.md), 'empty values stay empty');
+    const $ = cheerio.load(FIX('openai.html'));
+    const codes = $('article pre code').toArray().map((c) => $(c).text());
+    assert.equal(codes.length, 3);
+    assert.ok(r.md.includes('```json\n' + codes[0] + '\n```'), 'declared language, text byte-for-byte');
+    assert.ok(r.md.includes('\n```\n' + codes[1] + '\n```'), '"plaintext" stays a bare fence, byte-for-byte');
+    assert.ok(r.md.includes('```python\n' + codes[2] + '\n```'), 'and a bare fence gets its language inferred from the code');
+    for (const chrome of ['Model catalog', 'Showcase', 'Plugins']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(hasLine(r.md, '## Why Context Personalization Matters'), 'anchor button dropped from headings');
+    assert.ok(hasLine(r.md, '-   <strong>State object</strong> = your local-first memory store (structured profile + notes)'), 'list + bold');
+  }],
+  ["Lil' Log: relative images resolved, every formula kept as LaTeX", async () => {
+    const r = await convert({ file: 'lilianweng.html', url: 'https://lilianweng.github.io/posts/2026-07-04-harness/', args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const line of ['title: "Harness Engineering for Self-Improvement"', "account: \"Lil' Log\"", 'author: "Lilian Weng"', 'date: 2026-07-04', "platform: \"Lil' Log\""]) assert.ok(hasLine(r.md, line), line);
+    assert.ok(hasLine(r.md, 'An MCE skill $s \\in \\mathcal{S}$ defines a context function $c_s=(\\rho_s,F_s)$ and maps an input $x$ to context $c = F_s(x;\\rho_s)$, where:'), 'inline TeX survives turndown unescaped');
+    assert.ok(r.md.includes('\n$$\n\\text{Inner: }c_s^*=\\arg\\max_{c_s}J_\\text{train}(c_s;s)\\quad\n\\text{Outer: }s^*=\\arg\\max_{s\\in\\mathcal{S}}J_\\text{val}(c_s^*)\n$$\n'), 'display TeX as its own $$ block');
+    assert.ok(!/@@MATH\d+@@/.test(r.md) && !/\\\\[a-zA-Z]/.test(r.md), 'no leftover token, no escaped TeX');
+    assert.ok(r.log.some((l) => /^math   : 5 formulas kept as LaTeX$/.test(l)), '4 inline + 1 display formula counted');
+    assert.deepEqual(r.requests.slice(1).map((q) => q.url), ['https://lilianweng.github.io/posts/2026-07-04-harness/openai-agent-loop.png', 'https://lilianweng.github.io/posts/2026-07-04-harness/ace.png'], 'relative image paths resolved against the final URL (after its redirect)');
+    assert.deepEqual(r.assets, ['img-001.png', 'img-002.png']);
+    assert.ok(r.md.includes('<div align="center"><img src="assets/img-001.png" alt=""></div>\n\n<p align="center">A simplified Codex agent loop'), 'figure + caption');
+    assert.ok(hasLine(r.md, '# Harness Design Patterns') && hasLine(r.md, '## Pattern 2: File System as Persistent Memory') && !r.md.includes('Patterns#'), '"#" anchors gone, headings plain');
+    assert.ok(hasLine(r.md, '| Group |Tool definitions |') && r.md.includes('`glob`'), 'table intact');
+    assert.ok(r.md.includes('[I. J. Good (1965)](https://philpapers.org/rec/GOOSCT)'), 'links absolute');
+    for (const chrome of ['Table of Contents', 'Scaling Laws, Carefully', 'Estimated Reading Time', 'Language-Model']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+  }],
+  ['generic fallback: itemprop body, lazy images, markup math, code languages, hidden text, escaped cell pipes', async () => {
+    const r = await convert({ file: 'generic.html', url: 'https://notes.example.org/2024/03/05/hello', pdf: true });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.equal(path.basename(r.dir), 'Hello-world');
+    assert.deepEqual(
+      r.md.split('\n---\n')[0].split('\n'),
+      ['---', 'title: "Hello world"', 'account: "Example Notes"', 'author: "Ada Lovelace"', 'date: 2024-03-06', 'fetched: 2026-12-01', 'source: https://notes.example.org/2024/03/05/hello', 'platform: "Example Notes"'],
+      'og:site_name as platform, meta author, the <time> date (URL path only as a last resort)',
+    );
+    assert.ok(bodyOf(r.md).startsWith('\n# Hello world\n\nFirst paragraph with a [relative link](https://notes.example.org/relative/doc), a [protocol-relative link](https://cdn.example.org/x), an inline link and an anchor [jump](#section-2).'), 'title once; relative links absolute; javascript: link reduced to text');
+    assert.ok(hasLine(r.md, 'Currency: costs $5 and $10, save $200 today. Math: $x_1 + x_2$ and $a<b$.'), 'prices stay prose, TeX stays TeX');
+    assert.ok(hasLine(r.md, 'Straddling math $ni$ and display:') && r.md.includes('\n$$\n\\begin{aligned}\n    a &= b \\\\\n    c &= d\n    \\end{aligned}\n$$\n'), 'a formula across inline elements; a $$ block');
+    assert.ok(hasLine(r.md, 'Script formula $E = mc^2$ and display$$\\sum_{i=1}^n i$$in one paragraph.') && hasLine(r.md, 'KaTeX $x^2$ and MathML $$y_3$$.'), 'script / KaTeX / MathML formulas recovered');
+    assert.ok(hasLine(r.md, 'Code with `super()` and x\\_1 and $not\\_math\\_here') && hasLine(r.md, 'Inline dollars that are prose $TIME\\_HOME, export $X'), 'code is never scanned for TeX');
+    assert.ok(r.md.includes('<div align="center"><img src="assets/img-001.png" alt="Figure one"></div>\n\n<p align="center">Figure one: <a href="https://notes.example.org/static/fig-1.png">full size</a></p>'), 'data: placeholder swapped for the lazy attribute');
+    assert.ok(hasLine(r.md, '![:)](assets/img-002.png) smile after'), 'inline image stays inline, tracking pixel dropped');
+    assert.ok(hasLine(r.md, '<div align="center"><img src="assets/img-003.jpg" alt=""></div>'), 'placeholder src gives way to data-lazy-src');
+    assert.deepEqual(r.assets, ['formula-001.svg', 'formula-002.svg', 'img-001.png', 'img-002.png', 'img-003.jpg'], 'data: URI dropped, the MathJax SVG and the diagram saved, icons not');
+    assert.ok(r.md.includes('MathJax svg \n\n<div align="center"><img src="assets/formula-001.svg" alt=""></div>\n\n formula and a sprite icon in one line'), 'a MathJax SVG formula (ex-sized, <use> to its own defs) is an asset; a sprite icon is dropped');
+    assert.ok(hasLine(r.md, '-   [x]  label wrapped task') && !r.md.includes('A bare form label'), 'a label wrapping a checkbox keeps its text, a form label goes');
+    assert.ok(hasLine(r.md, '## Section two') && hasLine(r.md, '## Wrapped heading'), 'anchor icons removed, wrapped heading unwrapped');
+    assert.ok(hasLine(r.md, 'Revealed text') && hasLine(r.md, 'Hidden panel text') && !r.md.includes('Skip to content'), 'hidden content revealed, sr-only text dropped');
+    assert.ok(r.md.includes('```python\ndef f():\n    "a | b"\n    return super()\n```'), 'highlight.js language kept, `super()` not rewritten');
+    assert.ok(r.md.includes('\n```\nnot really a language\n```') && r.md.includes('\n```\n┌─────┐\n│ raw │\n└─────┘\n```') && r.md.includes('\n```\n你好，世界。\n```'), '"text" stays bare; bare <pre> always fenced, CJK punctuation included');
+    assert.ok(hasLine(r.md, '(Embedded content: [www.youtube.com](https://www.youtube.com/watch?v=dQw4w9WgXcQ))') && hasLine(r.md, '(Embedded content: [www.youtube.com](https://www.youtube.com/watch?v=abc123))'), 'iframe → link to the watchable address (youtube.com and youtube-nocookie.com)');
+    assert.ok(hasLine(r.md, '(Embedded content: [notes.example.org](https://notes.example.org/local/player))'), 'relative embed resolved against the final URL');
+    assert.ok(hasLine(r.md, '-   Task [x]  done') && hasLine(r.md, '-   icon item'), 'task-list checkbox kept, icon svg dropped');
+    assert.ok(hasLine(r.md, '| 1 |2 \\| 3 |'), 'a pipe inside a cell is escaped');
+    assert.ok(hasLine(r.md, 'Real content whose class merely shares a word with "share"') && hasLine(r.md, 'Last paragraph'), 'content kept');
+    for (const chrome of ['Share this post', 'Home', 'About', 'Related post title', 'About the author', 'Subscribe to the newsletter', 'A comment', '© Example Notes']) assert.ok(!bodyOf(r.md).includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(!hasLine(r.md, 'Notes') && !hasLine(r.md, 'Posted March 6, 2024 by Ada'), 'kicker and byline row are not the article');
+    assert.equal(r.requests.length, 4, 'page + 3 images; the pixel and the data: URI are never fetched');
+    assert.ok(r.requests.every((q) => q.headers.Referer === undefined), 'no Referer leaves the machine');
+    assert.ok(r.html.startsWith('<!doctype html>\n<html lang="en">') && r.html.includes('来源：<b>Example Notes</b>'), 'saved html: page language and source label');
+    assert.ok(!r.html.includes('visibility:hidden') && !/\shidden[\s>]/.test(r.html) && r.html.includes('Revealed text') && r.html.includes('Hidden panel text'), 'hidden content revealed in the saved html');
+    assert.ok(r.html.includes('src="assets/img-001.png"') && !r.html.includes('src="https://cdn.example.org') && !r.html.includes('srcset'), 'images localised');
+  }],
+  ['a failed image keeps its remote URL; a WeChat page mirrored elsewhere is still WeChat', async () => {
+    const r = await convert({ file: 'generic.html', url: 'https://notes.example.org/2024/03/05/hello', fail: (u) => u.includes('real.jpg'), args: ['--no-pdf'] });
+    assert.equal(r.code, 0);
+    assert.ok(hasLine(r.md, '<div align="center"><img src="https://cdn.example.org/real.jpg" alt=""></div>'), 'remote URL kept');
+    assert.ok(r.log.some((l) => l.includes('image failed, keeping remote URL: https://cdn.example.org/real.jpg')), 'with a warning');
+    assert.ok(r.log.some((l) => /^images : \d+\/\d+ downloaded \(1 kept as remote URL\)$/.test(l)));
+    const w = await convert({ file: 'wechat/sample.html', url: 'https://mirror.example.org/article', args: ['--no-pdf'] });
+    assert.equal(w.code, 0, w.log.join('\n'));
+    assert.ok(!/^platform:/m.test(w.md) && w.md.includes('assets/formula-001.svg'), '#js_content decides, not the host');
+    assert.equal(w.requests[0].headers.Referer, undefined, 'a non-WeChat host is fetched without the WeChat Referer');
+  }],
+  ['Simon Willison: entries that are neither <article> nor <main>, dated from the page header', async () => {
+    const r = await convert({ file: 'simonwillison.html', url: 'https://simonwillison.net/2026/Nov/23/datasette-charts/', serve: { 'static.simonwillison.net': 'webp' }, args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const line of ['title: "Release: datasette-charts 0.1a0"', 'account: "Simon Willison’s Weblog"', 'author: "Simon Willison"', 'date: 2026-11-23', 'platform: "Simon Willison’s Weblog"']) assert.ok(hasLine(r.md, line), line);
+    assert.ok(bodyOf(r.md).startsWith('\n# Release: datasette-charts 0.1a0\n\n[datasette-charts 0.1a0](https://github.com/datasette/datasette-charts/releases/tag/0.1a0) — A charting plugin for Datasette'), 'title once; the entry keeps its link and description');
+    for (const chrome of ['Follow me on', 'Posted 23rd November 2026', 'subscribe to my newsletter']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+    assert.ok(r.md.includes('<div align="center"><img src="assets/img-001.webp" alt="Screenshot of a Datasette table page'), 'image saved under its real type');
+    const e = await convert({ file: 'simonwillison-entry.html', url: 'https://simonwillison.net/2026/Apr/2/lennys-podcast/', args: ['--no-pdf'] });
+    assert.equal(e.code, 0, e.log.join('\n'));
+    for (const line of ['title: "Highlights from my conversation about agentic engineering on Lenny’s Podcast"', 'author: "Simon Willison"', 'date: 2026-04-02']) assert.ok(hasLine(e.md, line), line);
+    assert.ok(bodyOf(e.md).startsWith('\n# Highlights from my conversation about agentic engineering on Lenny’s Podcast\n\nI was a guest on Lenny Rachitsky’s podcast'), 'the in-body h2 title is not repeated');
+    assert.ok(!e.md.includes('April 2026') && !e.md.includes('Posted'), 'date line and footer are metadata, not the article');
+  }],
+  ['LangChain: blog.langchain.com redirects to www.langchain.com; the site is still recognised and its header byline beats generic JSON-LD', async () => {
+    const r = await convert({ file: 'langchain.html', url: 'https://blog.langchain.com/the-agent-lake', finalUrl: 'https://www.langchain.com/blog/the-agent-lake', args: ['--no-pdf'] });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(
+      r.md.split('\n---\n')[0].split('\n'),
+      ['---', 'title: "The Agent Lake"', 'account: "LangChain Blog"', 'author: "Sam Crowder"', 'date: 2026-11-24', 'fetched: 2026-12-01', 'source: https://blog.langchain.com/the-agent-lake', 'platform: "LangChain Blog"'],
+      'author and date from what the page shows, not from "LangChain Accounts" / 2026-11-25T01:30Z',
+    );
+    assert.ok(bodyOf(r.md).startsWith('\n# The Agent Lake\n\nThe trace of an agent'), 'title once');
+    assert.ok(r.md.includes('[SmithDB](https://www.langchain.com/blog/introducing-smithdb)'), 'links absolute');
+    for (const chrome of ['See what', 'Get a demo', 'Go back to blog', 'Arthur Stromquist', 'AUTHOR_NAME_EXCEPTIONS', 'min read']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
+  }],
+  ['date, folder and delimiter helpers', async () => {
+    for (const [input, want] of [
+      ['2026-09-22T02:39:53.000Z', '2026-09-22'], ['2025-09-29T00:00:00+00:00', '2025-09-29'], ['2026-07-04', '2026-07-04'],
+      ['2026/11/17', '2026-11-17'], ['2026年9月10日', '2026-09-10'], ['Sep 29, 2025', '2025-09-29'], ['July 4, 2026', '2026-07-04'],
+      ['29 September 2025', '2025-09-29'], ['2026-11-13北京本文字数：8020 字', '2026-11-13'], ['1752507143', '2025-07-14'], ['1752507143000', '2025-07-14'],
+      ['', ''], ['yesterday', ''], ['2199-01-01', ''], ['2026-13-40', ''],
+    ]) assert.equal(normaliseDate(input), want, `normaliseDate(${JSON.stringify(input)})`);
+    for (const [host, want] of [
+      ['tech.meituan.com', '美团技术团队'], ['juejin.cn', '掘金'], ['www.infoq.cn', 'InfoQ'],
+      ['www.anthropic.com', '英文博客'], ['developers.openai.com', '英文博客'], ['lilianweng.github.io', '英文博客'], ['simonwillison.net', '英文博客'], ['blog.langchain.com', '英文博客'],
+      ['example.org', '网页'], ['mp.weixin.qq.com', '网页'],
+    ]) assert.equal(folderFor(host), want, `folderFor(${host})`);
+    assert.equal(folderFor('www.langchain.com', 'blog.langchain.com'), '英文博客', 'a redirect away from the listed host still lands in 英文博客');
+    assert.equal(folderFor('www.langchain.com', 'www.langchain.com', '/blog/x'), '英文博客');
+    assert.equal(folderFor('www.langchain.com', 'www.langchain.com', '/pricing'), '网页', 'only the blog is a blog');
+    assert.equal(matchSite('developers.openai.com')?.id, 'openai', 'subdomains match');
+    assert.equal(matchSite('notopenai.com'), null, 'no substring matches');
+    assert.equal(matchSite('www.langchain.com', '/')?.id ?? null, null, 'site entries with a path stay off the rest of the host');
+    const spans = (run) => findMathSpans(run).map((s) => `${s.display ? '$$' : '$'}${s.tex}${s.display ? '$$' : '$'}`);
+    assert.deepEqual(spans('costs $5 and $10, save $200'), [], 'prices are not math');
+    assert.deepEqual(spans('$TIME_HOME, export $X'), [], 'no formula syntax and a real word');
+    assert.deepEqual(spans('an $x_i$ and \\(a<b\\) then \\[c\\] $$d$$'), ['$x_i$', '$a<b$', '$$c$$', '$$d$$']);
+    assert.deepEqual(spans('a \\$5 sign $x$'), ['$x$'], 'an escaped dollar is never a delimiter');
+    assert.deepEqual(spans('across\nlines $x\ny$'), [], 'inline math does not cross a line break');
+  }],
+];
+// what follows the frontmatter (the markdown opens with `# <title>`)
+const bodyOf = (md) => md.replace(/^---\n[\s\S]*?\n---\n/, '');
+
+const { run } = await import('./wx2md.mjs'); // after WX2MD_OUT is set: the module reads it on import
+const { normaliseDate, folderFor, matchSite } = await import('./sources.mjs');
+const { findMathSpans } = await import('./math.mjs');
+for (const [name, fn] of e2eCases) {
+  try {
+    await fn();
+    console.log(`  ok   e2e: ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`  FAIL e2e: ${name}: ${e.message.split('\n').slice(0, 6).join('\n       ')}`);
+  }
+}
+rmSync(ROOT, { recursive: true, force: true });
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

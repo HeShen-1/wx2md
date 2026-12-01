@@ -1,58 +1,67 @@
 #!/usr/bin/env node
 /**
- * wx2md — convert a WeChat official-account article (mp.weixin.qq.com/s/...)
- * to Markdown (with local image assets) and a typeset PDF.
+ * wx2md — convert a web article to Markdown (with local image assets) and a
+ * typeset PDF. Built for WeChat official-account articles
+ * (mp.weixin.qq.com/s/...); the same command also saves Meituan's tech blog,
+ * Juejin, InfoQ and plain server-rendered article pages (sources.mjs).
  *
  * Usage:
  *   node wx2md.mjs <article-url> [--out <dir>] [--no-pdf]
  *
  *   Default --out: the Obsidian vault folder for WeChat saves
- *   (DEFAULT_OUT_ROOT below).
+ *   (DEFAULT_OUT_ROOT below); other sources go to a sibling folder of it.
  *
  * Output layout:
  *   <out>/<title>/<title>.md         (clean markdown, images localized)
  *   <out>/<title>/assets/img-001.jpg ...
- *   <out>/<title>/<title>.html       (original WeChat styling)
+ *   <out>/<title>/<title>.html       (original article styling)
  *   <out>/<title>/<title>.pdf        (unless --no-pdf; rendered from the HTML)
  *
  * The markdown is the clean text source; the HTML/PDF render the ORIGINAL
  * styled DOM (brand colors, cards, quote boxes survive). Content is identical
  * across all three.
+ *
+ * Layout of the code: everything below is a function of its inputs, `run()`
+ * at the bottom is the whole pipeline, and the CLI is the wrapper after it.
+ * test.mjs imports run() and drives it with a stubbed fetch.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import { inferCodeLangs } from './code-lang.mjs';
 import { normalizeCodeBlocks } from './code-blocks.mjs';
+import { extractArticle, NoBodyError } from './sources.mjs';
+import { protectMath, restoreMath } from './math.mjs';
 import * as cheerio from 'cheerio';
 import puppeteer from 'puppeteer';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const REFERER = 'https://mp.weixin.qq.com/';
-
-// ---------------------------------------------------------------- args ----
-const argv = process.argv.slice(2);
-const url = argv.find((a) => !a.startsWith('--') && !/^\/?$/.test(a));
-if (!url || !/^https?:\/\//.test(url)) {
-  console.error('Usage: node wx2md.mjs <article-url> [--out <dir>] [--no-pdf] [--keep-html]');
-  process.exit(1);
-}
-const opt = (name, dflt) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt;
-};
+const WECHAT_HEADERS = { 'User-Agent': UA, Referer: REFERER };
+// Other sites never see the WeChat Referer; none of the supported image hosts
+// needs one.
+const IMAGE_HEADERS = { 'User-Agent': UA, Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8' };
 const DEFAULT_OUT_ROOT = process.env.WX2MD_OUT || '/home/river/ObsidianNote/work/AI文章/微信公众号';
-const OUT_ROOT = path.resolve(opt('--out', DEFAULT_OUT_ROOT));
-const WANT_PDF = !argv.includes('--no-pdf');
-const FETCHED = new Date().toISOString().slice(0, 10);
 
 // -------------------------------------------------------------- helpers ----
-async function fetchText(u) {
-  const res = await fetch(u, { headers: { 'User-Agent': UA, Referer: REFERER } });
+// WeChat pages are fetched exactly as before (same headers, no timeout).
+async function fetchPage(u, { wechat, fetchImpl }) {
+  const headers = wechat
+    ? WECHAT_HEADERS
+    : { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
+  let res;
+  try {
+    res = await fetchImpl(u, { headers, ...(wechat ? {} : { signal: AbortSignal.timeout(30000) }) });
+  } catch (e) {
+    if (e?.name === 'TimeoutError') throw new Error(`fetch article failed: no response within 30s`);
+    throw new Error(`fetch article failed: ${e?.cause?.code || e?.cause?.message || e.message}`);
+  }
   if (!res.ok) throw new Error(`fetch article failed: HTTP ${res.status}`);
-  return res.text();
+  return { html: await res.text(), finalUrl: res.url || u }; // res.url = where redirects ended
 }
 
 async function pool(items, size, fn) {
@@ -105,7 +114,7 @@ function slugify(title) {
 // ------------------------------------------- pre-turndown normalisation ----
 // turndown's blank rule swallows empty custom elements before any custom rule
 // can match them, so structural normalisation must happen on the DOM side.
-function preprocessWeirdTags(content) {
+function preprocessWeirdTags(content, url) {
   // mdnice-style horizontal rules live in empty <section data-role="hr">
   content.find('section[data-role="hr"]').replaceWith('<hr>');
   // all code-block shapes → single <pre><code> (see code-blocks.mjs)
@@ -195,7 +204,7 @@ function extFor(src, attrs = {}) {
 // WeChat renders MathJax formulas as inline <svg> (data-mjx-* attrs) and
 // remote formulas as <embed data-type="svg+xml">. Both become local .svg
 // assets so formulas survive as vector images in md and PDF.
-async function saveFormulas(content, assetsDir, relPrefix) {
+async function saveFormulas(content, assetsDir, relPrefix, $) {
   await mkdir(assetsDir, { recursive: true });
   const writes = [];
   let n = 0;
@@ -223,7 +232,26 @@ async function saveFormulas(content, assetsDir, relPrefix) {
 }
 
 // ----------------------------------------------------------- image fetch ----
-async function downloadImages($, imgNodes, assetsDir, relPrefix) {
+// Other sites lie about image types (a `.png` path serving WebP), so for them
+// the bytes decide the extension; WeChat keeps reading it off its own markup.
+function sniffImageExt(buf) {
+  const latin = (a, b) => buf.subarray(a, b).toString('latin1');
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (latin(0, 4) === 'RIFF' && latin(8, 12) === 'WEBP') return 'webp';
+  if (latin(4, 8) === 'ftyp' && /avif|avis/.test(latin(8, 12))) return 'avif';
+  if (buf[0] === 0x89 && latin(1, 4) === 'PNG') return 'png';
+  if (/^GIF8[79]a$/.test(latin(0, 6))) return 'gif';
+  if (latin(0, 2) === 'BM') return 'bmp';
+  if (/^\s*(?:<\?xml|<!--|<svg)/i.test(buf.subarray(0, 512).toString('utf8'))) return 'svg';
+  return '';
+}
+
+/**
+ * `names` (other sources only): Map of image URL → file number, in document
+ * order, one entry per distinct URL. Without it the WeChat behaviour applies:
+ * files are numbered in the order downloads start.
+ */
+async function downloadImages($, imgNodes, assetsDir, relPrefix, { headers = WECHAT_HEADERS, names = null, fetchImpl = fetch, warn = console.warn } = {}) {
   await mkdir(assetsDir, { recursive: true });
   const map = new Map(); // data-src -> relative local path
   let failures = 0;
@@ -232,23 +260,27 @@ async function downloadImages($, imgNodes, assetsDir, relPrefix) {
     const $n = $(node);
     const src = $n.attr('data-src') || $n.attr('src') || '';
     if (!src || !/^https?:\/\//.test(src) || map.has(src)) return;
-    const n = ++seq;
+    const slot = names ? names.get(src) : null;
+    if (names && !slot) return; // the same picture twice: one file, named after its first occurrence
+    const n = slot ? slot.n : ++seq;
     const ext = extFor(src, { type: $n.attr('data-type'), format: $n.attr('data-format') });
-    const name = `img-${String(n).padStart(3, '0')}.${ext}`;
+    const stem = `img-${String(n).padStart(3, '0')}`;
+    const name = `${stem}.${ext}`;
     return (async () => {
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          const res = await fetch(src, { headers: { 'User-Agent': UA, Referer: REFERER } });
+          const res = await fetchImpl(src, { headers });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const buf = Buffer.from(await res.arrayBuffer());
           if (buf.length < 100) throw new Error(`suspicious tiny body (${buf.length}B)`);
-          await writeFile(path.join(assetsDir, name), buf);
-          map.set(src, `${relPrefix}/${name}`);
+          const file = names ? `${stem}.${sniffImageExt(buf) || slot.ext || 'jpg'}` : name;
+          await writeFile(path.join(assetsDir, file), buf);
+          map.set(src, `${relPrefix}/${file}`);
           return;
         } catch (e) {
           if (attempt === 3) {
             failures++;
-            console.warn(`  ! image failed, keeping remote URL: ${src} (${e.message})`);
+            warn(`  ! image failed, keeping remote URL: ${src} (${e.message})`);
           } else {
             await new Promise((r) => setTimeout(r, 500 * attempt));
           }
@@ -256,7 +288,7 @@ async function downloadImages($, imgNodes, assetsDir, relPrefix) {
       }
     })();
   });
-  return { map, total: seq, failures };
+  return { map, total: names ? names.size : seq, failures };
 }
 
 // Inline markdown renders literally inside HTML blocks — map it to HTML tags
@@ -289,7 +321,7 @@ function cjkSafeStrong(md) {
 }
 
 // ------------------------------------------------------------- markdown ----
-function buildTurndown(imgMap) {
+function buildTurndown(imgMap, { escapeCellPipes = false } = {}) {
   const td = new TurndownService({
     headingStyle: 'atx',
     hr: '---',
@@ -319,6 +351,16 @@ function buildTurndown(imgMap) {
       if (!src) return '';
       const target = imgMap.get(src) || src;
       return `\n\n<div align="center"><img src="${target}" alt="${alt}"></div>\n\n`;
+    },
+  });
+  // Other sources: an image between words (an emoji, an icon) stays inline —
+  // the block above would cut its sentence in three. sources.mjs marks those.
+  td.addRule('inline-image', {
+    filter: (node) => node.nodeName === 'IMG' && node.getAttribute('data-wx-inline') === '1',
+    replacement: (_c, node) => {
+      const alt = (node.getAttribute('alt') || '').replace(/[\[\]\n"]/g, ' ').trim();
+      const src = node.getAttribute('src') || '';
+      return src ? `![${alt}](${imgMap.get(src) || src})` : '';
     },
   });
   // WeChat "maybe you also want to read" anchors carry the title in textvalue
@@ -383,10 +425,20 @@ function buildTurndown(imgMap) {
     replacement: (content, node) =>
       `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim()} |`,
   });
+  // Other sources: a literal "|" inside a cell ("ls | grep") would open a column.
+  if (escapeCellPipes) {
+    td.addRule('article-table-cell', {
+      filter: ['th', 'td'],
+      replacement: (content, node) =>
+        `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim().replace(/(?<!\\)\|/g, '\\|')} |`,
+    });
+  }
   return td;
 }
 
-function frontmatter(meta) {
+// title, account, author, date, fetched, source — and `platform` as the last
+// key for everything that is not a WeChat article (sources.mjs sets it).
+function frontmatter(meta, { url, fetched }) {
   const lines = [
     '---',
     `title: "${meta.title.replace(/"/g, '\\"')}"`,
@@ -394,7 +446,9 @@ function frontmatter(meta) {
   ];
   if (meta.author) lines.push(`author: "${meta.author.replace(/"/g, '\\"')}"`);
   if (meta.date) lines.push(`date: ${meta.date}`);
-  lines.push(`fetched: ${FETCHED}`, `source: ${url}`, '---');
+  lines.push(`fetched: ${fetched}`, `source: ${url}`);
+  if (meta.platform) lines.push(`platform: "${meta.platform.replace(/"/g, '\\"')}"`);
+  lines.push('---');
   return lines.join('\n');
 }
 
@@ -484,9 +538,9 @@ function localizeStyledImages(src, map) {
   return $s('#wx-root').html();
 }
 
-function styledHtml(bodyHtml, meta) {
+function styledHtml(bodyHtml, meta, { url, fetched, sourceLabel = '公众号', lang = 'zh-CN', extraCss = '' } = {}) {
   return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="${lang}"><head><meta charset="utf-8">
 <title>${escapeHtml(meta.title)}</title>
 <style>
   @page { size: A4; }
@@ -518,20 +572,45 @@ function styledHtml(bodyHtml, meta) {
   table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 13px; }
   th, td { border: 1px solid #d8dee4; padding: 6px 10px; text-align: left; }
   a { color: #0969da; }
-</style></head>
+${extraCss}</style></head>
 <body><div class="doc">
 <header class="doc-head">
   <h1 class="doc-title">${escapeHtml(meta.title)}</h1>
   <div class="doc-meta">
-    ${meta.account ? `公众号：<b>${escapeHtml(meta.account)}</b>　` : ''}
+    ${meta.account ? `${sourceLabel}：<b>${escapeHtml(meta.account)}</b>　` : ''}
     ${meta.author ? `作者：${escapeHtml(meta.author)}　` : ''}
     ${meta.date ? `发布：${escapeHtml(meta.date)}<br>` : '<br>'}
-    原文：<a href="${url}">${escapeHtml(url)}</a>（抓取于 ${FETCHED}）
+    原文：<a href="${url}">${escapeHtml(url)}</a>（抓取于 ${fetched}）
   </div>
 </header>
 ${bodyHtml}
 </div></body></html>`;
 }
+
+// Other sources bring no inline styles (their look lives in stylesheets that
+// are not saved), so the fallback layer above has to carry the whole layout:
+// headings, lists, tables, centered pictures, LaTeX shown as source.
+const ARTICLE_CSS = `
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, "Noto Sans", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  h1, h2, h3, h4, h5, h6 { line-height: 1.4; margin: 1.6em 0 0.6em; font-weight: 600; }
+  h1 { font-size: 24px; }
+  h2 { font-size: 20px; padding-bottom: 4px; border-bottom: 1px solid #eaeef2; }
+  h3 { font-size: 17px; }
+  h4 { font-size: 15.5px; }
+  h5, h6 { font-size: 14.5px; }
+  figure { margin: 1.4em 0; }
+  img { display: block; margin: 1.2em auto; }
+  img[data-wx-inline] { display: inline; margin: 0; vertical-align: -0.2em; }
+  figcaption { font-size: 12.5px; color: #57606a; line-height: 1.6; margin-top: 6px; text-align: center; }
+  ul, ol { padding-left: 1.7em; }
+  li { margin: 0.25em 0; }
+  li > p { margin: 0.2em 0; }
+  table { font-size: 13.5px; }
+  th { background: #f6f8fa; }
+  blockquote { color: #57606a; background: #f6f8fa; }
+  .doc .wx-math { font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", "Times New Roman", serif !important; }
+  .wx-math-display { display: block; text-align: center; margin: 1em 0; overflow-x: auto; }
+`;
 
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -560,78 +639,210 @@ async function renderPdf(htmlPath, pdfPath) {
   }
 }
 
-// ----------------------------------------------------------------- main ----
-const html = await fetchText(url);
-const $ = cheerio.load(html);
-const content = $('#js_content').first();
-if (!content.length) {
-  console.error('ERROR: #js_content not found — page may require JS rendering or the URL is not an article.');
-  console.error('Tip: pass the rendered DOM via browser if this persists.');
-  process.exit(2);
-}
-content.find('script, style, noscript, mpchecktext, iformix').remove();
-preprocessWeirdTags(content);
-// Snapshot BEFORE promoteStyledEmphasis/saveFormulas rewrite emphasis and
-// formulas: the styled HTML/PDF render this original DOM (inline colors,
-// cards, inline SVGs), while the markdown pipeline continues on the mutated
-// tree below.
-const styledBodySrc = content.html() || '';
-promoteStyledEmphasis(content);
-
-const meta = pickMeta(html, $);
-const outDir = path.join(OUT_ROOT, slugify(meta.title));
-const assetsDir = path.join(outDir, 'assets');
-await mkdir(assetsDir, { recursive: true });
-
-// svg/embed formulas become <img> first, so captions that follow them can match.
-const formulaCount = await saveFormulas(content, assetsDir, 'assets');
-markCaptions(content);
-const captionCount = content.find('[data-wx-caption]').length;
-
-console.log(`title  : ${meta.title}`);
-console.log(`account: ${meta.account}${meta.author ? ` | author: ${meta.author}` : ''}${meta.date ? ` | date: ${meta.date}` : ''}`);
-console.log(`out    : ${outDir}`);
-
-const imgNodes = content.find('img').not('[data-wx-local]').toArray();
-console.log(`images : ${imgNodes.length} <img> found`);
-console.log(`formulas: ${formulaCount} inline svg saved as assets`);
-console.log(`captions: ${captionCount} heuristically marked (+ native figcaption handled in turndown)`);
-const { map: imgMap, total: imgTotal, failures: imgFailures } = await downloadImages($, imgNodes, assetsDir, 'assets');
-console.log(`images : ${imgTotal - imgFailures}/${imgTotal} downloaded${imgFailures ? ` (${imgFailures} kept as remote URL)` : ''}`);
-
-const td = buildTurndown(imgMap);
-let bodyMd = td.turndown(content.html() || '');
-// WeChat editors never carry the code language — infer it per fenced block
-// (code-lang.mjs) so the md ships tagged fences; unknown blocks stay bare.
-bodyMd = inferCodeLangs(bodyMd);
-// collapse the runaway blank lines WeChat markup produces
-bodyMd = bodyMd
-  .replace(/\n[ \t]+\n/g, '\n\n') // whitespace-only lines from <br> chains
-  .replace(/\n{3,}/g, '\n\n')
-  .trim();
-bodyMd = normalizeDecorativeLines(bodyMd);
-bodyMd = dedupeListGlyphs(bodyMd);
-bodyMd = linkTocItems(bodyMd);
-bodyMd = dedupeInlineLinks(bodyMd).replace(/\n{3,}/g, '\n\n') + '\n';
-bodyMd = cjkSafeStrong(bodyMd);
-
-const mdPath = path.join(outDir, `${slugify(meta.title)}.md`);
-await writeFile(mdPath, `${frontmatter(meta)}\n\n# ${meta.title}\n\n${bodyMd}`, 'utf8');
-const mdChars = bodyMd.replace(/\s/g, '').length;
-console.log(`md     : ${mdPath} (${mdChars} non-space chars)`);
-
-if (WANT_PDF) {
-  const htmlPath = path.join(outDir, `${slugify(meta.title)}.html`);
-  await writeFile(htmlPath, styledHtml(localizeStyledImages(styledBodySrc, imgMap), meta), 'utf8');
-  console.log(`html   : ${htmlPath}`);
-  const pdfPath = path.join(outDir, `${slugify(meta.title)}.pdf`);
-  try {
-    await renderPdf(htmlPath, pdfPath);
-    console.log(`pdf    : ${pdfPath}`);
-  } catch (e) {
-    console.warn(`! pdf rendering failed: ${e.message}`);
-    console.warn(`  styled html + markdown + assets are complete; re-run without --no-pdf later.`);
+// --------------------------------------------------------- md finishing ----
+// Fenced code is parked behind a one-line token while the md post-processing
+// runs. Those heuristics were written for WeChat prose and would otherwise
+// touch code as well (blank-line collapse, the "----" rule, `#` lines read as
+// headings). Only other sources need this; WeChat keeps its original order.
+function stashFences(md) {
+  const blocks = [];
+  const lines = md.split('\n');
+  let open = null; // { ch, len, at }
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^[ \t]*(`{3,}|~{3,})/.exec(lines[i]);
+    if (!open) {
+      if (m) open = { ch: m[1][0], len: m[1].length, at: i };
+      continue;
+    }
+    if (m && m[1][0] === open.ch && m[1].length >= open.len && /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(lines[i])) {
+      blocks.push(lines.slice(open.at, i + 1).join('\n'));
+      lines.splice(open.at, i - open.at + 1, `@@WX2MDCODE${blocks.length - 1}@@`);
+      i = open.at;
+      open = null;
+    }
   }
+  return { text: lines.join('\n'), blocks };
+}
+const unstashFences = (md, blocks) => md.replace(/@@WX2MDCODE(\d+)@@/g, (whole, k) => blocks[Number(k)] ?? whole);
+
+// ------------------------------------------------------------------ main ----
+/**
+ * The whole pipeline. `argv` is what follows `node wx2md.mjs`; `fetch` (the
+ * global fetch by default), `now` (the `fetched:` date), `log` and `renderPdf`
+ * are seams for test.mjs. Returns the exit code: 0 ok, 1 bad usage or fetch,
+ * 2 no article.
+ */
+export async function run(argv, { fetch: fetchImpl = fetch, now = new Date(), log = console, renderPdf: render = renderPdf } = {}) {
+  const url = argv.find((a) => !a.startsWith('--') && !/^\/?$/.test(a));
+  if (!url || !/^https?:\/\//.test(url)) {
+    log.error('Usage: node wx2md.mjs <article-url> [--out <dir>] [--no-pdf] [--keep-html]');
+    return 1;
+  }
+  const opt = (name, dflt) => {
+    const i = argv.indexOf(name);
+    return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt;
+  };
+  const outArg = opt('--out', null);
+  const WANT_PDF = !argv.includes('--no-pdf');
+  const fetched = now.toISOString().slice(0, 10);
+
+  // A page with #js_content is a WeChat article and takes the original
+  // pipeline below, unchanged. Anything else goes through sources.mjs.
+  const wechatUrl = /(^|\.)weixin\.qq\.com$/i.test(new URL(url).hostname);
+  const { html, finalUrl } = await fetchPage(url, { wechat: wechatUrl, fetchImpl });
+  const $ = cheerio.load(html);
+  const wechat = $('#js_content').length > 0;
+  if (wechatUrl && !wechat) {
+    log.error('ERROR: #js_content not found — page may require JS rendering or the URL is not an article.');
+    log.error('Tip: pass the rendered DOM via browser if this persists.');
+    return 2;
+  }
+  let article = null;
+  if (!wechat) {
+    try {
+      article = extractArticle($, { finalUrl, url });
+    } catch (e) {
+      if (!(e instanceof NoBodyError)) throw e;
+      log.error(`ERROR: ${e.message}`);
+      return 2; // nothing was written
+    }
+  }
+
+  let content;
+  let meta;
+  let styledBodySrc;
+  let outRoot;
+  let imgOpts = {};
+  let htmlOpts = {};
+  let mathStore = null;
+  let finish;
+  if (wechat) {
+    content = $('#js_content').first();
+    content.find('script, style, noscript, mpchecktext, iformix').remove();
+    preprocessWeirdTags(content, url);
+    // Snapshot BEFORE promoteStyledEmphasis/saveFormulas rewrite emphasis and
+    // formulas: the styled HTML/PDF render this original DOM (inline colors,
+    // cards, inline SVGs), while the markdown pipeline continues on the mutated
+    // tree below.
+    styledBodySrc = content.html() || '';
+    promoteStyledEmphasis(content);
+
+    meta = pickMeta(html, $);
+    outRoot = path.resolve(outArg ?? DEFAULT_OUT_ROOT);
+    imgOpts = { fetchImpl, warn: log.warn }; // everything else about the image fetch stays as it was
+    finish = (bodyMd) => {
+      // collapse the runaway blank lines WeChat markup produces
+      bodyMd = bodyMd
+        .replace(/\n[ \t]+\n/g, '\n\n') // whitespace-only lines from <br> chains
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+      bodyMd = normalizeDecorativeLines(bodyMd);
+      bodyMd = dedupeListGlyphs(bodyMd);
+      bodyMd = linkTocItems(bodyMd);
+      bodyMd = dedupeInlineLinks(bodyMd).replace(/\n{3,}/g, '\n\n') + '\n';
+      return cjkSafeStrong(bodyMd);
+    };
+  } else {
+    content = article.content;
+    meta = article.meta;
+    // Same snapshot rule: the styled HTML/PDF show the extracted article DOM
+    // before the markdown-only rewrites (emphasis, formulas, math tokens).
+    styledBodySrc = content.html() || '';
+    promoteStyledEmphasis(content);
+
+    outRoot = outArg ? path.resolve(outArg) : path.resolve(path.dirname(DEFAULT_OUT_ROOT), article.folder);
+    imgOpts = {
+      headers: IMAGE_HEADERS, // never the WeChat Referer
+      names: new Map(article.images.map((img, i) => [img.src, { n: i + 1, ext: img.ext }])), // files numbered in document order
+      fetchImpl,
+      warn: log.warn,
+    };
+    htmlOpts = { sourceLabel: '来源', lang: article.lang, extraCss: ARTICLE_CSS };
+    // The WeChat-only fixes stay off: code keeps its blank lines (stashed
+    // above), repeated links are left alone, formulas come back as LaTeX.
+    finish = (bodyMd) => {
+      const { text, blocks } = stashFences(bodyMd);
+      let out = text
+        .replace(/\n[ \t]+\n/g, '\n\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+      out = normalizeDecorativeLines(out);
+      out = dedupeListGlyphs(out);
+      out = linkTocItems(out);
+      out = cjkSafeStrong(out);
+      return unstashFences(restoreMath(out, mathStore), blocks) + '\n';
+    };
+  }
+  const outDir = path.join(outRoot, slugify(meta.title));
+  const assetsDir = path.join(outDir, 'assets');
+  await mkdir(assetsDir, { recursive: true });
+
+  // svg/embed formulas become <img> first, so captions that follow them can match.
+  const formulaCount = await saveFormulas(content, assetsDir, 'assets', $);
+  markCaptions(content);
+  const captionCount = content.find('[data-wx-caption]').length;
+
+  log.log(`title  : ${meta.title}`);
+  log.log(`account: ${meta.account}${meta.author ? ` | author: ${meta.author}` : ''}${meta.date ? ` | date: ${meta.date}` : ''}`);
+  if (article) log.log(`platform: ${article.platform}`);
+  log.log(`out    : ${outDir}`);
+
+  const imgNodes = content.find('img').not('[data-wx-local]').toArray();
+  log.log(`images : ${imgNodes.length} <img> found`);
+  log.log(`formulas: ${formulaCount} inline svg saved as assets`);
+  log.log(`captions: ${captionCount} heuristically marked (+ native figcaption handled in turndown)`);
+  const { map: imgMap, total: imgTotal, failures: imgFailures } = await downloadImages($, imgNodes, assetsDir, 'assets', imgOpts);
+  log.log(`images : ${imgTotal - imgFailures}/${imgTotal} downloaded${imgFailures ? ` (${imgFailures} kept as remote URL)` : ''}`);
+
+  if (article) {
+    mathStore = protectMath(content, $); // turndown escapes TeX: swap formulas for inert tokens first
+    if (mathStore.length) log.log(`math   : ${mathStore.length} formulas kept as LaTeX`);
+  }
+  const td = buildTurndown(imgMap, { escapeCellPipes: !!article });
+  let bodyMd = td.turndown(content.html() || '');
+  // WeChat editors never carry the code language — infer it per fenced block
+  // (code-lang.mjs) so the md ships tagged fences; unknown blocks stay bare.
+  // Other sources already carry a language class when the page declares one.
+  bodyMd = inferCodeLangs(bodyMd);
+  bodyMd = finish(bodyMd);
+
+  const mdPath = path.join(outDir, `${slugify(meta.title)}.md`);
+  await writeFile(mdPath, `${frontmatter(meta, { url, fetched })}\n\n# ${meta.title}\n\n${bodyMd}`, 'utf8');
+  const mdChars = bodyMd.replace(/\s/g, '').length;
+  log.log(`md     : ${mdPath} (${mdChars} non-space chars)`);
+
+  if (WANT_PDF) {
+    const htmlPath = path.join(outDir, `${slugify(meta.title)}.html`);
+    await writeFile(htmlPath, styledHtml(localizeStyledImages(styledBodySrc, imgMap), meta, { url, fetched, ...htmlOpts }), 'utf8');
+    log.log(`html   : ${htmlPath}`);
+    const pdfPath = path.join(outDir, `${slugify(meta.title)}.pdf`);
+    try {
+      await render(htmlPath, pdfPath);
+      log.log(`pdf    : ${pdfPath}`);
+    } catch (e) {
+      log.warn(`! pdf rendering failed: ${e.message}`);
+      log.warn(`  styled html + markdown + assets are complete; re-run without --no-pdf later.`);
+    }
+  }
+
+  log.log('done.');
+  return 0;
 }
 
-console.log('done.');
+// ------------------------------------------------------------------- cli ----
+// Imported (test.mjs) the module only exports run(); executed it is the CLI.
+const isMain = (() => {
+  try {
+    return !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(path.resolve(process.argv[1]))).href;
+  } catch {
+    return false;
+  }
+})();
+if (isMain) {
+  run(process.argv.slice(2))
+    .then((code) => process.exit(code))
+    .catch((e) => {
+      console.error(`ERROR: ${e.message}`);
+      process.exit(1);
+    });
+}

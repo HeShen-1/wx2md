@@ -1,7 +1,7 @@
 {
   "name": "wx2md",
   "version": "0.1.0",
-  "description": "Convert a WeChat official-account article (mp.weixin.qq.com/s/...) to Markdown with local image assets and a typeset PDF.",
+  "description": "Convert a web article (WeChat official-account posts, Meituan tech blog, Juejin, InfoQ, English engineering blogs) to Markdown with local image assets and a typeset PDF.",
   "type": "module",
   "license": "MIT",
   "author": "HeShen-1",

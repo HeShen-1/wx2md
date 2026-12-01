@@ -1,0 +1,275 @@
+<!doctype html>
+<!-- Test fixture for test.mjs: trimmed copy of https://simonwillison.net/2026/Nov/23/datasette-charts/
+     (fetched 2026-12-01). Kept: the whole page minus scripts: site head, sponsored banner, a "blogmark" entry (div.entryPage: date eyebrow, label, title link + description, the note, "Posted … Follow me on" footer), recent-articles list, sidebar, footer.
+     Dropped: scripts, stylesheets, links. Every kept block is cut to a short
+     excerpt, so nothing here is the full article. Images still point at the
+     real hosts; tests never fetch them. -->
+<html lang="en-gb"><head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>Release: datasette-charts 0.1a0</title>
+
+
+
+
+
+<meta name="author" content="Simon Willison">
+<meta property="og:site_name" content="Simon Willison’s Weblog">
+
+
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://static.simonwillison.net/static/2026/datasette-charts-0.1a0.webp">
+<meta name="twitter:creator" content="@simonw">
+<meta property="og:url" content="https://simonwillison.net/2026/Nov/23/datasette-charts/">
+<meta property="og:title" content="Release: datasette-charts 0.1a0">
+<meta property="og:image" content="https://static.simonwillison.net/static/2026/datasette-charts-0.1a0.webp">
+<meta property="og:type" content="article">
+<meta property="og:description" content="A charting plugin for Datasette …">
+<meta property="og:updated_time" content="1795394240">
+
+
+
+
+
+</head>
+<body class="smallhead">
+
+<div id="smallhead">
+  <div id="smallhead-inner">
+    <h1><a href="/">Simon Willison’s Weblog</a></h1>
+    <a id="smallhead-about" href="/newsletters/">Newsletter</a>
+  </div>
+</div><!-- #smallhead -->
+
+
+
+
+
+
+<div id="wrapper">
+<div id="primary">
+
+<div class="entry entryPage">
+
+
+<p class="mobile-date-eyebrow">23rd November 2026</p>
+<div class="beat">
+
+
+
+<div class="beat-content">
+  <div class="beat-row1">
+    
+      <a class="beat-label release" href="/elsewhere/release/">Release</a>
+    
+    <span class="beat-title"><a href="https://github.com/datasette/datasette-charts/releases/tag/0.1a0">datasette-charts 0.1a0</a></span>
+    <span class="beat-commit">— A charting plugin for Datasette</span>
+  </div>
+<div class="beat-note blogmark-body"><p>I've been thinking about this problem for over a year now, but on Sunday I finally fired up Claude Fable 5.2 to build an initial prototype. The prototype went so well …</p>
+<p>You can <a href="https://lite.datasette.io/?install=datasette-charts#/content/stats#chart=%7B%22v%22%3A1%2C%22type%22%3A%22line%22%2C%22encoding%22%3A%7B%22x%22%3A%7B%22column%22%3A%22date%22%2C%22timeUnit%22%3A%22week%22%7D%2C%22y%22%3A%7B%22column%22%3A%22downloads%22%2C%22aggregate%22%3A%22sum%22%7D%2C%22series%22%3A%7B%22column%22%3A%22package%22%2C%22limit%22%3A5%2C%22other%22%3Atrue%7D%7D%2C%22options%22%3A%7B%7D%7D">try it out in Datasette Lite here</a>. It looks like this:</p>
+<p><img alt="Screenshot of a Datasette table page for a &quot;stats&quot; table showing a new Charts panel. A row of suggested chart thumbnail cards sits at the top, each with a small preview, a title and a plain-English description: &quot;Total downloads per week of date&quot;, &quot;Total downloads by package&quot;, &quot;Distribution of downloads&quot;, &quot;Total downloads per week of date by package&quot; (selected) and &quot;Rows per week of date&quot;. A note says suggestions are based on a sample of rows while charts use every row. Below, the selected chart is shown full size as a multi-series line chart of total downloads over time, with a color legend for sqlite-utils, csv-diff, datasette, llm, shot-scraper and Other. A sidebar on the right has dropdowns for Chart type (Line chart), Time (date, per week), Value (downloads, show Total) and Split by (package, keep top 5), plus a checked &quot;Group the rest as Other&quot; option. Under the chart are a &quot;View and edit this chart's SQL&quot; link, a &quot;Copy link to this chart&quot; button, an expandable Data section and a Close button." src="https://static.simonwillison.net/static/2026/datasette-charts-0.1a0.webp"></p>
+<p>The new charts plugin works against any table or arbitrary SQL query in Datasette. It defines several different chart types (using vendored <a href="https://d3js.org">D3</a>, <a href="https://observablehq.github.io/plot/">Observable Plot</a>, and <a href="https://www.npmjs.com/package/topojson-client">topoj …</a></p>
+<p>Those suggestion thumbnails at the top are actual visualizations driven by the data, and selecting one pulls up the full chart along with tools for modifying it. You can …</p>
+<p>As with other Datasette visualization plugins, the current state of your chart is persisted in a <code>#fragment</code> in the URL - so you can bookmark charts or share them with …</p>
+<p>The most important feature is that the charts take <em>all rows into account</em>. Previous charting plugins like <a href="https://github.com/simonw/datasette-vega">datasette-vega</a> would only show charts for the current page of …</p>
+<p>The new plugin compiles each chart to a SQL query that aggregates across the entire result set (potentially millions of rows) using GROUP BY, time bucketing, and window …</p>
+<p>I'm really happy with this initial release of the plugin. It's still very much an alpha, but it's the closest I've got to the dream of Datasette helping visualize data …</p></div>
+</div>
+
+</div>
+
+<div class="entryFooter">Posted <a href="/2026/Nov/23/">23rd November 2026</a> at 12:37 am</div>
+<p class="edit-page-link" data-admin-url="/admin/blog/beat/5427/" style="display: none;"></p>
+
+</div>
+
+
+
+
+<div class="recent-articles">
+<h2>Recent articles</h2>
+<ul class="bullets">
+  
+    <li><a href="/2026/Nov/28/code-driven-ai-illustrations/">Code-driven AI illustrations are more useful than images from dedicated image models</a> - 28th November 2026</li>
+  
+    <li><a href="/2026/Nov/24/llm-inflection-points/">Three LLM inflection points in twelve months</a> - 24th November 2026</li>
+  
+    
+  
+    
+  
+</ul>
+</div>
+
+
+
+
+
+</div> <!-- #primary -->
+
+<div id="secondary">
+
+
+<div class="metabox">
+<p class="this-is">This is a <strong>beat</strong> by Simon Willison, posted on <a href="/2026/Nov/23/">23rd November 2026</a>.</p>
+
+
+    
+        <a class="item-tag" href="/tags/coding-agents/" rel="tag">
+            coding-agents
+            <span>273</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/generative-ai/" rel="tag">
+            generative-ai
+            <span>2,082</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/projects/" rel="tag">
+            projects
+            <span>568</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/ai/" rel="tag">
+            ai
+            <span>2,344</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/llms/" rel="tag">
+            llms
+            <span>2,046</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/datasette-charts/" rel="tag">
+            datasette-charts
+            <span>7</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/sqlite/" rel="tag">
+            sqlite
+            <span>886</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/datasette/" rel="tag">
+            datasette
+            <span>1,579</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/visualization/" rel="tag">
+            visualization
+            <span>53</span>
+        </a>
+    
+        <a class="item-tag" href="/tags/claude-mythos-fable/" rel="tag">
+            claude-mythos-fable
+            <span>51</span>
+        </a>
+    
+
+
+
+
+
+<section style="
+    /* .promo */
+    border-radius: 8px;
+    margin: 1.5rem 0;
+    padding: 1rem 1.25rem;
+    /* .variant-a */
+    border: 2px solid #6c3eb9;
+  ">
+  <h3 style="
+      /* h3 */
+      margin: 0 0 0.5rem;
+      font-size: 1.25rem;
+    ">
+    Monthly briefing
+  </h3>
+  <p style="
+      /* p */
+      margin: 0 0 1rem;
+      line-height: 1.4;
+    ">
+    Sponsor me for <strong>$10/month</strong> and get a curated email digest of the month's most important LLM developments.
+  </p>
+  <p style="
+      /* p */
+      margin: 0 0 1rem;
+      line-height: 1.4;
+    ">
+    Pay me to send you less!
+  </p>
+  <a href="https://github.com/sponsors/simonw/" style="
+      /* a.button */
+      display: inline-block;
+      padding: 0.5rem 1rem;
+      background: #6c3eb9;
+      color: #fff;
+      text-decoration: none;
+      border-radius: 4px;
+      font-weight: 600;
+    ">
+    Sponsor &amp; subscribe
+  </a>
+</section>
+
+
+</div> <!-- .metabox -->
+
+
+</div> <!-- #secondary -->
+</div> <!-- #wrapper -->
+
+
+
+
+
+
+
+
+
+<div id="ft">
+    <ul>
+      <li><a href="/about/#disclosures">Disclosures</a></li>
+      <li><a href="/about/#about-site">Colophon</a></li>
+      <li>©</li>
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+    </ul>
+</div>
+
+
+
+
+
+
+
+
+
+
+</body></html>
