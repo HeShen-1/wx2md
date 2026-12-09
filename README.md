@@ -55,10 +55,12 @@ node wx2md.mjs 'https://www.anthropic.com/research/effective-context-engineering
 md 经手工视觉增强(callout / 内联 CSS 卡片 / details)后,**不能用 wx2md.mjs 重跑**(会覆盖 md)。用 `render-pdf.mjs` 直接从现有 md 重出 PDF:
 
 ```bash
-node render-pdf.mjs '<文章目录>/<标题>.md'
+node render-pdf.mjs '<文章目录>/<标题>.md' [out.pdf]
 ```
 
-frontmatter 提供 title/account/author/date/source/fetched;非微信文章带 `platform` 时页头显示"来源"而不是"公众号"。Obsidian callout 转成带色条的 div,`<details>` 打印前强制展开。
+不给 `out.pdf` 时覆盖 md 旁边的同名 PDF;md 文件本身不会被改写。frontmatter 提供 title/account/author/date/source/fetched;非微信文章带 `platform` 时页头显示"来源"而不是"公众号"。Obsidian callout 转成带色条的 div,`<details>` 打印前强制展开。
+
+md 里的 LaTeX 公式(`$…$`、`$$…$$`、`\(…\)`、`\[…\]`)在 PDF 里排成 SVG,与非微信文章的 HTML/PDF 相同(`math-svg.mjs`)。公式先换出 md、再过 marked(`md-math.mjs`),所以 `c_s^*`、`\{` 这类会被 markdown 读坏的 TeX 原样到达渲染器;callout、列表、表格、标题、`<details>` 和手写 HTML 里的公式都能找到,代码里的 `$` 与价格不是公式。md 里的 `\[1\]` 是字面方括号的转义(如文末参考文献),不算公式。排不了的公式留 LaTeX 源码并逐条列出,汇总多一行 `math   : N formulas typeset in pdf`;没有公式的 md 出的 PDF 与以前相同。
 
 参数:
 
@@ -105,7 +107,8 @@ platform: "掘金"   # 仅非微信文章有,固定是最后一个键
 | `math.mjs` | 公式保成 LaTeX:`<script type="math/tex">`、KaTeX、带 TeX 源的 MathML,以及正文里的裸 TeX。裸 TeX 有两个扫描器:md 用 `findMathSpans()`,HTML 排版用更严的 `findStrictSpans()` |
 | `math-svg.mjs` | 非微信文章的 HTML/PDF 公式排版:在 Node 里用 MathJax 把 LaTeX 排成内联 SVG(字形轮廓,看页面和打印都不需要字体、样式表或脚本),不联网,不新增文件 |
 | `code-blocks.mjs` / `code-lang.mjs` | 代码块归一化(微信修补 / 其他来源逐字保留)、围栏语言推断 |
-| `render-pdf.mjs` | 从已有的 md 重出 PDF |
+| `render-pdf.mjs` | 从已有的 md 重出 PDF,公式排版。`renderHtml()` 和 `run()` 可被 import(`test.mjs` 用桩替代 PDF 渲染来驱动),只有直接执行时才当命令行用 |
+| `md-math.mjs` | 已有 md 出 PDF 时的公式:借 marked 自己的 lexer 分清正文与代码、标签、链接地址,把公式换成占位符后再交给 marked,TeX 原文不动;代码里的 `$`、价格、转义的 `\[1\]` 不当公式 |
 | `test.mjs` + `fixtures/` | 测试:`fixtures/` 是裁剪过的真实页面(只留结构和短摘录,图片地址保留但不下载) |
 
 ## 已知限制
@@ -192,12 +195,13 @@ fixture 测试 `test.mjs` 覆盖映射表每一行:`node test.mjs`。
 
 ## 测试
 
-`node test.mjs` 不出网,约 4 秒:
+`node test.mjs` 不出网,约 5 秒:
 
 1. 微信规则的镜像测试:标签映射表每一行、md 后处理、代码语言推断。
 2. 真实管线端到端:`fixtures/` 里是 2026-12-01 抓下来再裁剪的真实页面(只留页面结构和每块的短摘录,图片地址保留但不下载),每个来源一个用例(美团、掘金、InfoQ、Anthropic、OpenAI、Lil' Log、Simon Willison、LangChain);`fixtures/generic.html` 是手写的合成页面,覆盖通用兜底的各种构造。
 3. 微信回归:`fixtures/wechat/expected.md` 和 `expected.html` 是加入多来源支持**之前**的构建(`cc0448d`)对同一份页面产出的结果,测试断言现在的输出除 `fetched:` 日期外逐字相同。
 4. 公式排版:真跑 MathJax —— 行内与行间公式、由标记(KaTeX / MathML / `math/tex`)来的公式都被排成 SVG;价格、代码里的 `$` 原样不动;排不了的公式回退成 LaTeX 源码并列在汇总里;无公式的页面和微信页面与加入排版**之前**的构建(`d5ad275`)逐字节相同(sha256 指纹断言,md 也是);生成的 HTML 里没有脚本、样式表、字体或远程资源。
+5. 已有 md 出 PDF(`render-pdf.mjs`):真跑 MathJax,PDF 那一步用桩顶替 —— 四种定界符;会被 markdown 读坏的 TeX 原样到达渲染器;代码与价格不是公式;callout、列表、表格、标题、`<details>`、手写 HTML 里的公式;排不了的公式留源码并列出;渲染器缺失时页面与以前逐字节相同(sha256 指纹);md 不被改写;CLI 退出码;生成的 HTML 自包含。
 
 ## 图名(caption)识别规则
 
