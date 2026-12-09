@@ -13,17 +13,23 @@
 //   这里转成带左侧色条的 div,视觉对齐 Obsidian;body 逐段过 marked,
 //   与 Obsidian 的 callout 内 markdown 解析保持一致。
 // - <details> 打印默认收起,渲染前强制 open,否则折叠内容在 PDF 里丢失。
+// - 公式:md 里的 LaTeX 排成 SVG(math-svg.mjs,同 wx2md.mjs 的非微信文章)。
+//   公式必须先换出 md 再过 marked,否则 marked 把 TeX 当 markdown 读
+//   (`c_s^*` 丢星号、`\{` 丢反斜杠);这一步在 md-math.mjs。
 // - pdfHtml 模板与 wx2md.mjs 保持一致;改版式请两处同步。
 //
-// Layout of the code: everything below is a function of its inputs, `run()`
-// is the whole script, and the CLI is the wrapper after it. test.mjs imports
-// run() and drives it with a stand-in for the PDF step.
+// Layout of the code: everything below is a function of its inputs,
+// renderHtml() builds the page from the markdown text, `run()` is the whole
+// script, and the CLI is the wrapper after it. test.mjs imports them and
+// drives run() with a stand-in for the PDF step.
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Marked } from 'marked';
 import puppeteer from 'puppeteer';
+import { typesetMath } from './math-svg.mjs';
+import { liftMath, putBackMath, putBackText } from './md-math.mjs';
 
 // --- callout → styled div (marked 只认 blockquote,渲染不出 Obsidian 效果) ---
 const CALLOUT_COLORS = {
@@ -67,12 +73,13 @@ function transformCallouts(md, marked) {
   return out.join('\n');
 }
 
-// heading renderer 与 wx2md.mjs 相同,供文内锚点跳转
-function createParser() {
+// heading renderer 与 wx2md.mjs 相同,供文内锚点跳转。`put` 把公式从占位符
+// 放回标记:标题里的公式先回来,id 才按它的 LaTeX 取名。
+function createParser(put = (html) => html) {
   return new Marked({
     renderer: {
       heading({ tokens, depth }) {
-        const text = this.parser.parseInline(tokens);
+        const text = put(this.parser.parseInline(tokens));
         const id = text.replace(/<[^>]+>/g, '').replace(/"/g, '&quot;').replace(/\s+/g, ' ').trim();
         return `<h${depth} id="${id}">${text}</h${depth}>\n`;
       },
@@ -81,8 +88,13 @@ function createParser() {
 }
 
 // --- md → html ---
-function renderHtml(md) {
+// The page of a markdown text, built from nothing but that text: null when
+// it has no frontmatter. `typeset` is typesetMath() of math-svg.mjs; a test
+// can stand in for it. Returns `{ html, math }`: `math` is what the renderer
+// reported, null without a formula.
+export async function renderHtml(md, { typeset = typesetMath, log = console } = {}) {
   const fm = md.match(/^---\n([\s\S]*?)\n---\n/);
+  if (!fm) return null;
   const meta = {};
   for (const line of fm[1].split('\n')) {
     const kv = line.match(/^(\w+):\s*"?(.*?)"?\s*$/);
@@ -92,11 +104,44 @@ function renderHtml(md) {
   const fetched = meta.fetched || '';
   const bodyMd = md.slice(fm[0].length).trim();
   const parser = createParser();
-  const bodyHtml = parser.parse(transformCallouts(bodyMd, parser));
+  const plain = () => parser.parse(transformCallouts(bodyMd, parser)); // the formulas as LaTeX source
+
+  // The formulas leave the markdown before marked reads it and come back after
+  // it, as the markup typesetMath() starts from. A `$` or `\` of the prose
+  // stands in as a placeholder meanwhile, so that nothing reads two prices, or
+  // an escaped bracket, as TeX once the page is scanned. Formulas inside raw
+  // HTML are left for that scan: marked prints the block as it is.
+  // Without the renderer the page is the one the parser makes of the LaTeX.
+  let bodyHtml = plain();
+  let mathCss = '';
+  let math = null;
+  const lifted = liftMath(bodyMd, (src) => parser.lexer(src));
+  if (lifted.store.length || lifted.raw) {
+    const put = (html) => putBackMath(html, lifted);
+    const withMath = createParser(put);
+    math = await typeset(put(withMath.parse(transformCallouts(lifted.text, withMath))));
+    if (math.error) {
+      log.warn(`  ! formulas not typeset, LaTeX shown as before typesetting: ${math.error}`);
+    } else {
+      const left = math.failed.length;
+      if (math.rendered || left) {
+        log.log(`math   : ${math.rendered} ${math.rendered === 1 ? 'formula' : 'formulas'} typeset in pdf${left ? `, ${left} shown as LaTeX source` : ''}`);
+        for (const f of math.failed) log.log(`  ! formula not typeset, LaTeX source kept: ${f.tex.replace(/\s+/g, ' ').slice(0, 80)} (${f.error})`);
+      }
+      bodyHtml = putBackText(math.html, lifted);
+      // the two rules ARTICLE_CSS of wx2md.mjs has for formulas, then what the typeset ones need —
+      // both only when a formula is there, as in wx2md.mjs
+      mathCss = math.css ? `
+  /* LaTeX shown as source (a formula MathJax rejected); a display formula as a block of its own */
+  .doc .wx-math { font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", "Times New Roman", serif !important; }
+  .wx-math-display { display: block; text-align: center; margin: 1em 0; overflow-x: auto; }
+${math.css}` : '';
+    }
+  }
 
   const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>${escapeHtml(meta.title || '')}</title>
 <style>
@@ -140,7 +185,7 @@ function renderHtml(md) {
   .callout { border-left: 4px solid #57606a; border-radius: 8px; background: #f6f8fa; padding: 10px 16px; margin: 1em 0; }
   .callout p { margin: 0.45em 0; }
   .callout-title { font-weight: 700; margin: 4px 0 6px; }
-</style></head>
+${mathCss}</style></head>
 <body><div class="doc">
 <header class="doc-head">
   <h1 class="doc-title">${escapeHtml(meta.title || '')}</h1>
@@ -153,6 +198,7 @@ function renderHtml(md) {
 </header>
 ${bodyHtml}
 </div></body></html>`;
+  return { html, math };
 }
 
 // --- html → pdf ---
@@ -180,20 +226,20 @@ async function printPdf(htmlPath, pdfPath) {
 }
 
 /**
- * The whole script. `argv` is what follows `node render-pdf.mjs`; `log` and
- * `renderPdf(htmlPath, pdfPath)` are seams for test.mjs. Returns the exit
- * code: 0 ok, 1 bad usage or no frontmatter.
+ * The whole script. `argv` is what follows `node render-pdf.mjs`; `log`,
+ * `renderPdf(htmlPath, pdfPath)` and `typeset(bodyHtml)` are seams for
+ * test.mjs. Returns the exit code: 0 ok, 1 bad usage or no frontmatter.
  */
-export async function run(argv, { log = console, renderPdf = printPdf } = {}) {
+export async function run(argv, { log = console, renderPdf = printPdf, typeset = typesetMath } = {}) {
   const mdPath = argv[0];
   if (!mdPath) { log.error('usage: node render-pdf.mjs <article.md> [out.pdf]'); return 1; }
   const pdfPath = argv[1] || mdPath.replace(/\.md$/, '.pdf');
 
   const raw = await readFile(mdPath, 'utf8');
-  if (!/^---\n[\s\S]*?\n---\n/.test(raw)) { log.error('no frontmatter found'); return 1; }
-  const html = renderHtml(raw);
+  const page = await renderHtml(raw, { typeset, log });
+  if (!page) { log.error('no frontmatter found'); return 1; }
   const htmlPath = pdfPath.replace(/\.pdf$/, '.render.html');
-  await writeFile(htmlPath, html, 'utf8');
+  await writeFile(htmlPath, page.html, 'utf8');
 
   try {
     await renderPdf(htmlPath, pdfPath);
@@ -205,7 +251,7 @@ export async function run(argv, { log = console, renderPdf = printPdf } = {}) {
 }
 
 // ------------------------------------------------------------------- cli ----
-// Imported (test.mjs) the module only exports run(); executed it is the CLI.
+// Imported (test.mjs) the module only exports renderHtml() and run(); executed it is the CLI.
 const isMain = (() => {
   try {
     return !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(path.resolve(process.argv[1]))).href;

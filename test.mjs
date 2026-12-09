@@ -915,5 +915,378 @@ for (const [name, fn] of e2eCases) {
 }
 rmSync(ROOT, { recursive: true, force: true });
 
+// ---------------------------------------------------------- render-pdf.mjs ----
+// The PDF of a saved markdown file: run() from render-pdf.mjs over files in
+// a temp directory, with the PDF step stubbed as everywhere else — the
+// stand-in keeps the html it is handed instead of printing it. The formulas
+// go through the real MathJax. The sha256 fingerprints are of the html the
+// script wrote before formulas were typeset (e9ea3c6): a file without a
+// formula, and one whose renderer is missing, must give that same page.
+import { writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const PDFROOT = mkdtempSync(path.join(tmpdir(), 'wx2md-pdf-test-'));
+CLEANUP.push(PDFROOT);
+const { run: runPdf } = await import('./render-pdf.mjs');
+const { liftMath, putBackMath, TOKEN } = await import('./md-math.mjs');
+const { Marked } = await import('marked');
+const SCRIPT = fileURLToPath(new URL('./render-pdf.mjs', import.meta.url));
+const L = (...lines) => lines.join('\n');
+const pdfFront = (title) => L('---', `title: "${title}"`, 'account: "Test Account"', 'author: "Ada Lovelace"', 'date: 2026-12-09', 'fetched: 2026-12-09', 'source: https://notes.example.org/post', 'platform: "Example Notes"', '---', '');
+// 51 literal `$` and no formula: prices, escaped dollars, code of every kind, a tag, a link destination.
+const NO_FORMULAS = L(
+  '---', 'title: "No formulas here"', 'account: "Test Account"', 'author: "Ada Lovelace"', 'date: 2026-12-09', 'fetched: 2026-12-09',
+  'source: https://notes.example.org/no-formulas', 'platform: "Example Notes"', '---', '',
+  '# No formulas here', '',
+  'Plans cost $9, $124.70 and $2,000 a month; pay $5-$10 or $5–$10. A lone $ sign, an escaped \\$ sign, and shell like $TIME_HOME, export $X are prose. An escaped pair \\$literal\\$ too.', '',
+  '定价$9,其中"价格"为变量。', '',
+  '## Code $ not math', '',
+  'Inline `$x^2$` and ``a ` $y$`` stay code.', '',
+  '```js', 'const a = "$z$"; // $$w$$', '```', '',
+  '    indented $c$ block', '',
+  'Text with <code>$d_1$</code>, <pre>$e$</pre> and <kbd>$f$</kbd> stays. A tag with a dollar: <span style="content:\'$g$\'" title="h $i$ j">k</span>, a [link](https://e.org/?q=$m$ "n $o$"), ![alt $p$](assets/a.png), <https://e.org/$q$> and https://e.org/$r$.', '',
+  '## Lists and tables', '',
+  '-   top *item* with **strong**', '    -   nested item', '        1.  deeper', '',
+  '| Symbol | Value |', '| --- | --- |', '| a \\| b | `$y$` |', '',
+  '> [!note] First kind', '> Body with $5 and `code`.', '>', '> -   item one', '> -   item two', '',
+  '> [!warning] Second kind', '> Another body.', '',
+  '<details>', '<summary>Summary</summary>', '', '-   inside details', '', '</details>', '',
+  '<div style="border:1px solid #d0d7de;padding:10px 16px;">', '<span style="color:#57606a;">CARD</span>', '<p style="margin:4px 0 0;">Card text for $3.</p>', '</div>', '',
+  '\\[1\\] Good, I. J. ["Speculations."](https://philpapers.org/rec/GOOSCT) *Advances in Computers*, 1965.',
+);
+// What a WeChat article comes out as: images, a caption, a table, task lists, code.
+const WECHAT_MD = L(
+  '---', 'title: "价格与任务"', 'account: "测试号"', 'date: 2025-07-14', 'fetched: 2026-12-01', 'source: https://mp.weixin.qq.com/s/TEST', '---', '',
+  '# 价格与任务', '',
+  '**加粗** 与 *斜体*，价格 $9 起，另一档 $124.70；预算 $2,000。转义 \\$ 也一样， lone $ 也是。', '',
+  '<div align="center"><img src="assets/img-001.png" alt=""></div>', '',
+  '<p align="center">图一：见 <a href="https://example.com/x">说明</a></p>', '',
+  '| Group |Tool definitions |', '| --- | --- |', '| File system |\\- File discovery: `glob`, `grep`, `ls` \\- File read: `read` |', '| Shell |Run commands: `bash` |', '',
+  '-   [x]  label wrapped task', '-   <strong>[PaperBench](https://arxiv.org/abs/2504.01848)</strong>: replicate 20 papers.', '    -   Each replication task is decomposed.', '',
+  '1.  Initialize the archive.', '',
+  '> 引用内容', '',
+  '```python', 'def f():', '    "a | b"', '    return super()', '```', '',
+  '<strong>1\\. Weak and fuzzy evaluators.</strong> Many claims have no fast verifier.', '',
+  '\\[1\\] Good, I. J. 1965.',
+);
+// Formulas in a callout, a list, a table and details — and prices and code between them.
+const WITH_FORMULAS = L(
+  '---', 'title: "With formulas"', 'account: "Test Account"', 'author: "Ada Lovelace"', 'date: 2026-12-09', 'fetched: 2026-12-09',
+  'source: https://notes.example.org/with-formulas', 'platform: "Example Notes"', '---', '',
+  '# With formulas', '',
+  'An MCE skill maps an input $x$ to a context $c = F_s(x;\\rho_s)$.', '',
+  '> [!note] Key idea', '> The context function is $c_s^*=\\arg\\max_{c_s}J_\\text{train}(c_s;s)$ and the history is $\\mathcal{H}_{k-1} = \\{(s_i,c_i,J_i^\\text{train}, J_i^\\text{val})\\}_{i=1}^{k-1}$.', '>', '> -   static parts $\\rho_s$', '',
+  '> [!warning] Prices are not math', '> Plans cost $5 and $10; code `$x^2$` stays.', '',
+  '$$', '\\mathcal{T}=\\{\\texttt{Read},\\texttt{Write}\\}', '$$', '',
+  '| Symbol | Meaning |', '| --- | --- |', '| $\\tau$ | the task |', '',
+  '<details>', '<summary>Derivation</summary>', '', '1.  Start from $c_{k-1}^*$.', '', '</details>',
+);
+
+let pdfN = 0;
+/**
+ * One run of render-pdf.mjs over a markdown text, written to a temp folder.
+ * Returns what it did: { code, log, html, pdfPath, mdSame, tempLeft }. The
+ * PDF step is the stand-in; it keeps the html it was handed. `typeset` stands
+ * in for MathJax, `noOut` omits the output path.
+ */
+async function pdfRun(md, { typeset, noOut = false } = {}) {
+  const dir = path.join(PDFROOT, `case-${pdfN++}`);
+  mkdirSync(dir);
+  const mdPath = path.join(dir, 'article.md');
+  const pdfPath = path.join(dir, 'article.pdf');
+  writeFileSync(mdPath, md);
+  const log = [];
+  const kept = [];
+  const code = await runPdf(noOut ? [mdPath] : [mdPath, pdfPath], {
+    log: { log: (l) => log.push(String(l)), warn: (l) => log.push(String(l)), error: (l) => log.push(String(l)) },
+    typeset,
+    renderPdf: async (htmlPath, to) => { kept.push({ html: readFileSync(htmlPath, 'utf8'), pdfPath: to, htmlPath }); },
+  });
+  return {
+    code, log, html: kept[0]?.html ?? '', pdfPath: kept[0]?.pdfPath, dir,
+    mdSame: readFileSync(mdPath).equals(Buffer.from(md)), // the file is still there, byte for byte
+    tempLeft: kept[0] ? existsSync(kept[0].htmlPath) : null,
+  };
+}
+// The formulas of a page, in order: `tex`, `[] tex` for a display layout, `! …` for one left as LaTeX source.
+const entity = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+const formulas = (html) => [...html.matchAll(/<span class="(wx-math[^"]*)" data-tex="([^"]*)"/g)].map((m) => `${m[1].includes('wx-math-failed') ? '!' : ''}${m[1].includes('wx-math-display') ? '[] ' : ''}${entity(m[2])}`);
+const EXACT = pdfFront('Exact') + L(
+  'The best context is $c_s^*$; the history is $\\mathcal{H}_{k-1} = \\{(s_i,c_i,J_i^\\text{train}, J_i^\\text{val})\\}_{i=1}^{k-1}$; rollout feedback $\\mathcal{R}_k$; and $a<b$.', '',
+  '$$', '\\text{Inner: }c_s^*=\\arg\\max_{c_s}J_\\text{train}(c_s;s)\\quad', '\\text{Outer: }s^*=\\arg\\max_{s\\in\\mathcal{S}}J_\\text{val}(c_s^*)', '$$', '',
+  '$$', '\\begin{aligned}', '    a &= b \\\\', '    c &= d', '\\end{aligned}', '$$', '',
+  'A quote mark in TeX: $\\texttt{`ls`}$ and $p_{s^*}$.',
+);
+const EXACT_TEX = [
+  'c_s^*',
+  '\\mathcal{H}_{k-1} = \\{(s_i,c_i,J_i^\\text{train}, J_i^\\text{val})\\}_{i=1}^{k-1}',
+  '\\mathcal{R}_k',
+  'a<b',
+  '[] \\text{Inner: }c_s^*=\\arg\\max_{c_s}J_\\text{train}(c_s;s)\\quad\n\\text{Outer: }s^*=\\arg\\max_{s\\in\\mathcal{S}}J_\\text{val}(c_s^*)',
+  '[] \\begin{aligned}\n    a &= b \\\\\n    c &= d\n\\end{aligned}',
+  '\\texttt{`ls`}',
+  'p_{s^*}',
+];
+const NO_RENDERER = async () => ({ html: '', css: '', rendered: 0, failed: [], error: 'Cannot find module' });
+
+const { register } = await import('node:module'); // the stand-in for the browser module is loaded through it
+const skipped = []; // what this Node cannot run
+const pdfCases = [
+  ['inline and display math in all four delimiter forms', async () => {
+    const r = await pdfRun(pdfFront('Delimiters') + L(
+      'Inline $a_1 + b_2$ and \\(c^3\\) in one line.', '',
+      '$$', 'd = e', '$$', '',
+      '\\[', 'f = g', '\\]', '',
+      'Then $$h$$ inside a sentence, and', '',
+      '\\[ i = j \\]',
+    ));
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(formulas(r.html), ['a_1 + b_2', 'c^3', '[] d = e', '[] f = g', 'h', '[] i = j'], 'the six formulas, inline and display');
+    assert.ok(r.html.includes('<p>Inline <span class="wx-math-svg" data-tex="a_1 + b_2"><svg') && r.html.includes('<span class="wx-math-svg" data-tex="c^3"><svg'), 'inline formulas sit in their sentence');
+    for (const tex of ['d = e', 'f = g', 'i = j']) assert.ok(r.html.includes(`<div><span class="wx-math-svg wx-math-display" data-tex="${tex}"><svg`), `a block of its own: ${tex}`);
+    assert.ok(r.html.includes('<p>Then <span class="wx-math-svg" data-tex="h"><svg') && r.html.includes('</svg></span> inside a sentence, and</p>'), '$$ inside a sentence is laid out inline');
+    assert.equal((r.html.match(/<svg /g) || []).length, 6, 'one SVG per formula');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 6 formulas typeset in pdf'));
+  }],
+  ['TeX that markdown would read as syntax arrives exactly as written', async () => {
+    const r = await pdfRun(EXACT);
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(formulas(r.html), EXACT_TEX, 'asterisks, braces, underscores, backslashes, a backtick and < as the markdown has them');
+    const text = r.html.split('</header>')[1].replace(/<svg [\s\S]*?<\/svg>/g, '').replace(/ (?:data-tex|aria-label)="[^"]*"/g, '');
+    assert.ok(!/<em>|<\/em>|\$|\\\\[a-zA-Z]/.test(text), `no emphasis made of TeX, no LaTeX left as text: ${text.slice(0, 200)}`);
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 8 formulas typeset in pdf'));
+  }],
+  ['code is never math: a code span, a fenced block, an indented block, raw <code> and <pre>', async () => {
+    const r = await pdfRun(NO_FORMULAS);
+    assert.equal(r.code, 0, r.log.join('\n'));
+    for (const piece of [
+      '<code>$x^2$</code>', '<code>a ` $y$</code>',
+      '<pre><code class="language-js">const a = &quot;$z$&quot;; // $$w$$\n</code></pre>',
+      '<pre><code>indented $c$ block\n</code></pre>',
+      '<code>$d_1$</code>', '<pre>$e$</pre>', '<kbd>$f$</kbd>',
+      '<span style="content:\'$g$\'" title="h $i$ j">k</span>',
+      '<a href="https://e.org/?q=$m$" title="n $o$">link</a>', '<img src="assets/a.png" alt="alt $p$">',
+      '<a href="https://e.org/$q$">https://e.org/$q$</a>', '<a href="https://e.org/$r$">https://e.org/$r$</a>',
+    ]) assert.ok(r.html.includes(piece), piece);
+    assert.ok(!/wx-math|typeset/.test(r.html + r.log.join('\n')), 'the math pass found nothing to do');
+  }],
+  ['a formula is found in a callout, a list item, a table cell, a heading, <details> and an inline-style HTML card', async () => {
+    const r = await pdfRun(pdfFront('Places') + L(
+      '## Heading with $h_1$', '',
+      '> [!note] Callout with $t_0$ in the title', '> Body line with $c_s^*$ and', '>', '> -   item $\\rho_s$', '> -   second item $F_s$', '',
+      '> [!tip] Second kind', '> Tip body with $n_1$.', '',
+      '-   top item $a$', '    -   nested item $b$', '        1.  deeper $c$', '',
+      '| Symbol | Value |', '| --- | --- |', '| $\\tau$ | the task |', '| price $5 | $J_\\text{val}$ |', '',
+      '<details>', '<summary>Summary text</summary>', '', '-   inside details $d_1$', '', '$$', 'e = f', '$$', '', '</details>', '',
+      '<div style="border:1px solid #d0d7de;padding:10px 16px;">', '<p style="margin:4px 0 0;">Card text with $k_1$ and $s_k$.</p>', '</div>',
+    ));
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(formulas(r.html), ['h_1', 't_0', 'c_s^*', '\\rho_s', 'F_s', 'n_1', 'a', 'b', 'c', '\\tau', 'J_\\text{val}', 'd_1', '[] e = f', 'k_1', 's_k'], 'in document order; the price in the next cell stays text');
+    assert.ok(r.html.includes('<h2 id="Heading with $h_1$">Heading with <span class="wx-math-svg" data-tex="h_1"><svg'), 'the heading is named by its LaTeX');
+    assert.ok(r.html.includes('<div class="callout-title" style="color:#0969da">Callout with <span class="wx-math-svg" data-tex="t_0"><svg'), 'in a callout title');
+    assert.ok(r.html.includes('<div class="callout-title" style="color:#1a7f37">Second kind</div><p>Tip body with <span class="wx-math-svg" data-tex="n_1"><svg'), 'in the body of a second kind of callout');
+    assert.ok(r.html.includes('<li>nested item <span class="wx-math-svg" data-tex="b"><svg'), 'in a nested list item');
+    assert.ok(r.html.includes('<td><span class="wx-math-svg" data-tex="\\tau"><svg') && r.html.includes('<td>price $5</td>') && r.html.includes('<td><span class="wx-math-svg" data-tex="J_\\text{val}"><svg'), 'in table cells');
+    assert.ok(r.html.includes('<li>inside details <span class="wx-math-svg" data-tex="d_1"><svg') && r.html.includes('<div><span class="wx-math-svg wx-math-display" data-tex="e = f"><svg'), 'inside <details>');
+    assert.ok(r.html.includes('Card text with <span class="wx-math-svg" data-tex="k_1"><svg'), 'inside hand-written HTML');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 15 formulas typeset in pdf'));
+  }],
+  ['a file whose only formulas are inside raw HTML has them typeset too', async () => {
+    const r = await pdfRun(pdfFront('Card only') + L(
+      'A paragraph with a price, $5.', '',
+      '<div style="border:1px solid #d0d7de;padding:10px 16px;">', '<p style="margin:4px 0 0;">Card text with $k_1$ and \\(s_k\\).</p>', '</div>',
+    ));
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(formulas(r.html), ['k_1', 's_k']);
+    assert.ok(r.html.includes('A paragraph with a price, $5.'), 'the price of the markdown stays text');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 2 formulas typeset in pdf'));
+  }],
+  ['raw HTML: a bracket escape is not display math there either', async () => {
+    const r = await pdfRun(pdfFront('Regex') + L(
+      '<div>', 'Use the pattern \\d+\\[a-z\\] and cite \\[1\\]; on display:', '\\[', 'x = y', '\\]', '</div>', '',
+      'And $z$ after it.',
+    ));
+    assert.deepEqual(formulas(r.html), ['x = y', 'z']); // inside the block the formula shares its text with the rest: laid out inline
+    assert.ok(r.html.includes('Use the pattern \\d+\\[a-z\\] and cite \\[1\\]; on display:'), 'the bracket escapes as written');
+    assert.ok(!/[\u{e000}-\u{f8ff}]/u.test(r.html), 'no placeholder left in the page');
+  }],
+  ['a file without any formula is left to the old page even when a raw HTML block has a dollar in it', async () => {
+    const md = pdfFront('Caption price') + L('<div align="center"><img src="assets/img-001.png" alt=""></div>', '', '<p align="center">图一：价格 $5 元</p>', '', 'And \\\\[f\\\\] stays.');
+    const legacy = await pdfRun(md, { typeset: NO_RENDERER }); // no formula lifted: the renderer is never asked for
+    const r = await pdfRun(md);
+    assert.equal(r.html, legacy.html, 'the page is the one built without the formula pass');
+    assert.ok(r.html.includes('<p align="center">图一：价格 $5 元</p>') && r.html.includes('And \\[f\\] stays.'), 'price and escaped brackets as text');
+    assert.deepEqual(r.log, [`pdf    : ${r.pdfPath}`]);
+  }],
+  ['literal dollars stay text: prices, a lone $, an escaped \\$, shell prose, CJK next to a price', async () => {
+    const r = await pdfRun(pdfFront('Dollars') + L(
+      'Plans cost $9, $124.70 and $2,000 a month; pay $5-$10 or $5–$10. A lone $ sign, an escaped \\$ sign, and shell like $TIME_HOME, export $X are prose. An escaped pair \\$literal\\$ too.', '',
+      '定价$9,其中$x$为变量。"costs $5 and $x^2$ today" keeps its price.', '',
+      'Run <code>echo $HOME</code>; the pattern \\$y\\$ stays text.',
+    ));
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(formulas(r.html), ['x', 'x^2'], 'only the two formulas');
+    assert.ok(r.html.includes('<p>Plans cost $9, $124.70 and $2,000 a month; pay $5-$10 or $5–$10. A lone $ sign, an escaped $ sign, and shell like $TIME_HOME, export $X are prose. An escaped pair $literal$ too.</p>'), 'prices as text, the escaped dollars as dollars');
+    assert.ok(r.html.includes('定价$9,其中<span class="wx-math-svg" data-tex="x"><svg') && r.html.includes('"costs $5 and <span class="wx-math-svg" data-tex="x^2"><svg'), 'the formulas between them');
+    assert.ok(r.html.includes('<code>echo $HOME</code>; the pattern $y$ stays text.'), 'code, and dollars the markdown escaped, are never paired into TeX');
+    const link = await pdfRun(pdfFront('Link') + L('See https://e.org/$x$ and <https://e.org/$w$>, then $y$.'));
+    assert.deepEqual(formulas(link.html), ['y'], 'a dollar in an address is not TeX');
+    assert.ok(link.html.includes('<a href="https://e.org/$x$">https://e.org/$x$</a> and <a href="https://e.org/$w$">https://e.org/$w$</a>, then <span class="wx-math-svg" data-tex="y"><svg'), 'the links come out as they were written');
+    assert.ok(!/[\u{e000}-\u{f8ff}]/u.test(r.html), 'no placeholder left in the page');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 2 formulas typeset in pdf'));
+  }],
+  ['a formula MathJax rejects keeps its LaTeX source, unmangled and marked; it is counted and listed, and the exit code stays 0', async () => {
+    const r = await pdfRun(pdfFront('Broken math') + L(
+      'Good $x^2$, then a broken one $\\frac{1}{2$ and a link $\\href{https://example.com}{x}$ that is not carried over.', '',
+      '$$', '\\undefinedmacro + 1', '$$', '',
+      'Last paragraph.',
+    ));
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.ok(r.html.includes('<p>Good <span class="wx-math-svg" data-tex="x^2"><svg'), 'the good formula is typeset');
+    assert.equal((r.html.match(/<svg /g) || []).length, 1, 'only that one');
+    for (const piece of [
+      '<span class="wx-math wx-math-failed" data-tex="\\frac{1}{2" title="wx2md: not typeset, LaTeX source shown (Missing close brace)">$\\frac{1}{2$</span>',
+      '<span class="wx-math wx-math-failed" data-tex="\\href{https://example.com}{x}" title="wx2md: not typeset, LaTeX source shown (Undefined control sequence \\href)">$\\href{https://example.com}{x}$</span>',
+      '<div><span class="wx-math wx-math-failed wx-math-display" data-tex="\\undefinedmacro + 1" title="wx2md: not typeset, LaTeX source shown (Undefined control sequence \\undefinedmacro)">$$ \\undefinedmacro + 1 $$</span></div>',
+    ]) assert.ok(r.html.includes(piece), piece);
+    assert.ok(!r.html.includes('<a href="https://example.com">{x}'), 'no link from TeX');
+    assert.ok(r.html.includes('.wx-math-failed { background: #fff1f0; }') && r.html.includes('.wx-math-display { display: block; text-align: center; margin: 1em 0; overflow-x: auto; }'), 'the stylesheet of a page with formulas');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 1 formula typeset in pdf, 3 shown as LaTeX source'), 'counted');
+    for (const line of [
+      '  ! formula not typeset, LaTeX source kept: \\frac{1}{2 (Missing close brace)',
+      '  ! formula not typeset, LaTeX source kept: \\href{https://example.com}{x} (Undefined control sequence \\href)',
+      '  ! formula not typeset, LaTeX source kept: \\undefinedmacro + 1 (Undefined control sequence \\undefinedmacro)',
+    ]) assert.ok(hasLine(r.log.join('\n'), line), `listed: ${line}`);
+    assert.equal(r.log.at(-1), `pdf    : ${r.pdfPath}`, 'the pdf line still comes last');
+  }],
+  ['without the renderer the page is the one from before formulas were typeset, plus one warning line', async () => {
+    const r = await pdfRun(WITH_FORMULAS, { typeset: NO_RENDERER });
+    assert.equal(r.code, 0);
+    assert.equal(sha(r.html), '327eec6d5ec91285', 'the page of LaTeX source as the script wrote it on e9ea3c6');
+    assert.ok(!/wx-math|Typeset formulas|[\u{e000}-\u{f8ff}]/u.test(r.html), 'nothing of the formulas in it');
+    assert.deepEqual(r.log, ['  ! formulas not typeset, LaTeX shown as before typesetting: Cannot find module', `pdf    : ${r.pdfPath}`]);
+  }],
+  ['a markdown file without formulas gives the html of the build before, byte for byte', async () => {
+    for (const [md, want, label] of [[NO_FORMULAS, '98908fc9c6afb839', '51 dollars of prose and code'], [WECHAT_MD, '7231dc8445203bec', 'a WeChat article']]) {
+      const r = await pdfRun(md);
+      assert.equal(r.code, 0, r.log.join('\n'));
+      assert.equal(sha(r.html), want, label);
+      assert.deepEqual(r.log, [`pdf    : ${r.pdfPath}`], 'the output lines as before');
+    }
+  }],
+  ['escaped brackets are not display math: a reference list stays a reference list', async () => {
+    const r = await pdfRun(pdfFront('References') + L(
+      '\\[1\\] Good, I. J. "Speculations." 1965.', '',
+      'The \\[global\\] option, array\\[0\\], and \\\\[f\\\\] with an escaped backslash.', '',
+      '\\[ E = mc^2 \\]', '',
+      'thus', '\\[', '  x = y', '\\]', 'holds',
+    ));
+    assert.deepEqual(formulas(r.html), ['[] E = mc^2', 'x = y'], 'only the two display blocks');
+    assert.ok(r.html.includes('<p>[1] Good, I. J. "Speculations." 1965.</p>') && r.html.includes('<p>The [global] option, array[0], and \\[f\\] with an escaped backslash.</p>'), 'the escaped brackets as brackets');
+    assert.ok(r.html.includes('<p>thus\n<span class="wx-math-svg" data-tex="x = y"><svg') && r.html.includes('</svg></span>\nholds</p>'), 'a \\[ … \\] block inside a paragraph stays inline');
+  }],
+  ['the markdown file is not touched, the temporary html is removed, and without an output path the pdf lands next to the md', async () => {
+    for (const md of [WITH_FORMULAS, WECHAT_MD]) {
+      const r = await pdfRun(md, { noOut: true });
+      assert.equal(r.code, 0, r.log.join('\n'));
+      assert.equal(r.pdfPath, path.join(r.dir, 'article.pdf'), 'the pdf that sits next to the md');
+      assert.ok(r.mdSame, 'the md file is byte-identical after the run');
+      assert.equal(r.tempLeft, false, 'no .render.html left behind');
+    }
+  }],
+  ['the generated html is self-contained: no script, stylesheet, web font or remote resource', async () => {
+    const r = await pdfRun(EXACT);
+    assert.ok(!/<script|<link|@font-face|@import|url\(|<image\b/i.test(r.html), 'nothing to load');
+    for (const [, ref] of r.html.matchAll(/\bsrc="([^"]*)"/g)) assert.ok(/^assets\//.test(ref), `the page loads local files only: ${ref}`);
+    for (const [, ref] of r.html.matchAll(/<use [^>]*xlink:href="([^"]*)"/g)) assert.ok(ref.startsWith('#MJX-'), `glyphs are defined in the page itself: ${ref}`);
+    assert.ok(r.html.includes('stroke="currentColor"') && r.html.includes('fill="currentColor"'), 'formulas follow the text colour');
+    assert.equal((r.html.match(/<svg /g) || []).length, 8, 'one SVG per formula');
+  }],
+  ['the CLI: exit 1 without an argument or without frontmatter, exit 0 and the pdf line otherwise', async () => {
+    const dir = path.join(PDFROOT, 'cli');
+    mkdirSync(dir);
+    const mdPath = path.join(dir, 'article.md');
+    const pdfPath = path.join(dir, 'article.pdf');
+    const run = (args, stub) => spawnSync(process.execPath, [...(stub ? ['--import', stub] : []), SCRIPT, ...args], { encoding: 'utf8' });
+    const usage = run([]);
+    assert.equal(usage.status, 1, usage.stderr);
+    assert.equal(usage.stderr.trim(), 'usage: node render-pdf.mjs <article.md> [out.pdf]');
+    writeFileSync(mdPath, '# no frontmatter\n');
+    const bare = run([mdPath, pdfPath]);
+    assert.equal(bare.status, 1, bare.stderr);
+    assert.equal(bare.stderr.trim(), 'no frontmatter found');
+    assert.ok(!existsSync(pdfPath), 'nothing written');
+    // the run that gets to the PDF step would need Chrome: a stand-in takes the place of that module
+    if (typeof register !== 'function') { skipped.push('the exit-0 run of the CLI (its stand-in needs module.register: Node 18.19 / 20.6)'); return; }
+    const files = {
+      'puppeteer.mjs': 'export default { launch: async () => ({ newPage: async () => ({ goto: async () => {}, evaluate: async () => {}, pdf: async () => {} }), close: async () => {} }) };\n',
+      'hooks.mjs': 'export async function resolve(specifier, context, next) { return specifier === \'puppeteer\' ? { url: new URL("./puppeteer.mjs", import.meta.url).href, shortCircuit: true } : next(specifier, context); }\n',
+      'register.mjs': 'import { register } from \'node:module\';\nregister(\'./hooks.mjs\', import.meta.url);\n',
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
+    writeFileSync(mdPath, WITH_FORMULAS);
+    const ok = run([mdPath, pdfPath], path.join(dir, 'register.mjs'));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, `math   : 8 formulas typeset in pdf\npdf    : ${pdfPath}\n`);
+    assert.equal(readFileSync(mdPath, 'utf8'), WITH_FORMULAS, 'the md file is byte-identical after the run');
+    assert.ok(!existsSync(pdfPath.replace(/\.pdf$/, '.render.html')), 'no .render.html left behind');
+  }],
+  ['liftMath: what it takes out of markdown, and what it leaves alone', async () => {
+    const lex = (md) => new Marked().lexer(md);
+    const take = (md) => liftMath(md, lex).store.map((f) => `${f.display ? '[] ' : ''}${f.tex}`);
+    for (const [md, want] of [
+      ['-   item $a$\n    -   nested $b$', ['a', 'b']],
+      ['> [!note] Title\n> body $x$\n>\n> -   item $y$', ['x', 'y']],
+      ['> $$\n> a\n> $$\n>\n> tail $y$', ['[] \na\n', 'y']],
+      ['-   a $x$\n\n    ```\n    $code$\n    ```\n\n        indented $c$\n\n    after $y$', ['x', 'y']],
+      ['- [x] done $a$\n  - [ ] open $b$\n    1.  deeper $c$', ['a', 'b', 'c']],
+      ['-\titem $a$\n\t- tabbed $b$', ['a', 'b']],
+      ['-\titem\n\t- nested $x$\n\t\t- deeper $y$', ['x', 'y']], // the indentation Obsidian writes
+      ['-\titem\n\n\t$$\n\ta = b\n\t$$', ['[] \n   a = b\n   ']], // the lexer's spaces for the tabs
+      ['| a | b |\n| --- | --- |\n| $x$ \\| c | d $y$ |', ['x', 'y']],
+      ["`$a$`, <code>$b$</code>, <pre>$c$</pre> and <kbd>$d$</kbd>, then $e$", ['e']],
+      ['[label $a$](https://e.org/?q=$b$ "t $c$"), ![alt $d$](x.png), then $e$', ['a', 'e']],
+      ['$\\href{https://example.com}{x}$ and https://e.org/$y$ then $z$', ['\\href{https://example.com}{x}', 'z']],
+      ['see https://e.org/$x$ and $y$', ['y']],
+      ['<https://e.org/$q$> and $x$', ['x']],
+      ['an escaped \\$y\\$ pair, \\$5 and a \\\\[f\\\\] bracket', []],
+      ['costs $5 and $10, save $200. Math: $x_1 + x_2$', ['x_1 + x_2']],
+      ['定价$9,其中$x$为变量', ['x']],
+      ['$a*b*c$ and $x<em>i</em>$', ['a*b*c', 'x<em>i</em>']],
+      ['a $x$ and \\(y\\)', ['x', 'y']],
+      ['[1] plain, \\[1\\] escaped and \\[x\\] stay text', []],
+      ['text \\[ a \\]', []],
+      ['\\[ a \\]', ['[]  a ']],
+      ['-   \\[ a \\]', ['[]  a ']],
+      ['2*3 $a*b$ and _foo $c_d$', ['a*b', 'c_d']],
+    ]) assert.deepEqual(take(md), want, JSON.stringify(md));
+    const crlf = liftMath('a $x$\r\n\r\nb \\(y\\)\r\n', lex);
+    assert.deepEqual(crlf.store, [{ tex: 'x', display: false }, { tex: 'y', display: false }]);
+    assert.equal(crlf.text, 'a @@MATH0@@\n\nb @@MATH1@@\n', 'line endings as the parser sees them');
+    const quoted = liftMath('the token @@MATH0@@ and $x$', lex);
+    assert.equal(quoted.text, 'the token @@MATH0@@ and @@MATHx0@@', 'an article that quotes a token keeps it');
+    assert.equal(TOKEN, '@@MATH'); // the token math.mjs uses
+    const plain = 'no formula, a $5 price and \\(no closing';
+    assert.equal(liftMath(plain, lex).text, plain, 'nothing found: the very text comes back');
+    assert.equal(
+      putBackMath('<p>@@MATH1@@</p><p>a @@MATH0@@ b</p><h2 id="d @@MATH2@@">d @@MATH2@@</h2>', { store: [{ tex: 'x<y', display: false }, { tex: 'd = e', display: true }, { tex: 'c', display: true }] }),
+      '<div class="wx-math-display">$$ d = e $$</div><p>a <span class="wx-math">$x&lt;y$</span> b</p><h2 id="d $$ c $$">d $$ c $$</h2>',
+      'putBackMath: a block for a display formula alone in a paragraph, a span inline, raw $$ for the rest',
+    );
+  }],
+];
+for (const [name, fn] of pdfCases) {
+  try {
+    await fn();
+    console.log(`  ok   pdf: ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`  FAIL pdf: ${name}: ${e.message.split('\n').slice(0, 6).join('\n       ')}`);
+  }
+}
+for (const what of skipped) console.log(`  skip pdf: ${what}`);
+rmSync(PDFROOT, { recursive: true, force: true });
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);
