@@ -722,6 +722,14 @@ const e2eCases = [
     assert.deepEqual(spans('an $x_i$ and \\(a<b\\) then \\[c\\] $$d$$'), ['$x_i$', '$a<b$', '$$c$$', '$$d$$']);
     assert.deepEqual(spans('a \\$5 sign $x$'), ['$x$'], 'an escaped dollar is never a delimiter');
     assert.deepEqual(spans('across\nlines $x\ny$'), [], 'inline math does not cross a line break');
+    // the scanner of the saved html: a single `$` pairs only with the next one, and prose is never math
+    const tight = (run) => findStrictSpans(run).map((s) => `${s.display ? '$$' : '$'}${s.tex}${s.display ? '$$' : '$'}`);
+    assert.deepEqual(tight('costs $5 and $10, save $200. Math: $x_1 + x_2$'), ['$x_1 + x_2$'], 'a price never swallows the formula behind it');
+    assert.deepEqual(tight('定价$9,其中$x$为变量'), ['$x$'], 'CJK text that names no TeX command is not math');
+    assert.deepEqual(tight('costs $9, $124.70 and $2,000; a lone $ and \\$5'), [], 'prices stay prose');
+    assert.deepEqual(tight('$x_i$ and \\(a<b\\) then \\[c\\] $$d$$'), ['$x_i$', '$a<b$', '$$c$$', '$$d$$'], 'the other delimiters as before');
+    assert.deepEqual(tight('$\\text{损失} = \\sum_i x_i$'), ['$\\text{损失} = \\sum_i x_i$'], 'CJK inside a TeX command is math');
+    assert.deepEqual(tight('for all $i, j$ and $k$'), ['$i, j$', '$k$'], 'a list of variables is math, not prose');
   }],
 ];
 // what follows the frontmatter (the markdown opens with `# <title>`)
@@ -729,7 +737,7 @@ const bodyOf = (md) => md.replace(/^---\n[\s\S]*?\n---\n/, '');
 
 const { run } = await import('./wx2md.mjs'); // after WX2MD_OUT is set: the module reads it on import
 const { normaliseDate, folderFor, matchSite } = await import('./sources.mjs');
-const { findMathSpans } = await import('./math.mjs');
+const { findMathSpans, findStrictSpans } = await import('./math.mjs');
 for (const [name, fn] of e2eCases) {
   try {
     await fn();

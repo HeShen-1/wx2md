@@ -15,12 +15,15 @@
  *   protectMath(content)   wx-math spans + raw TeX in text → `@@MATH<n>@@`
  *   restoreMath(md, store) tokens → LaTeX
  *
+ * math-svg.mjs typesets those formulas for the saved HTML/PDF: protectMath()
+ * with findStrictSpans(), then every token becomes an SVG.
+ *
  * Math that is only MathML with no TeX anywhere (annotation, alttext) is left
  * alone: the HTML/PDF render it, the markdown shows its plain text.
  */
 
 const TOKEN = '@@MATH'; // inert: no markdown syntax, no TeX escapes
-const TOKEN_RE = /@@MATH(\d+)@@/g;
+export const TOKEN_RE = /@@MATH(\d+)@@/g; // math-svg.mjs finds the same tokens in the saved html
 const TOKEN_ENCODED_RE = /%40%40MATH(\d+)%40%40/g; // encodeURIComponent() of a token inside a TOC anchor
 
 const STRIP_DELIM = /^\s*(?:\$\$([\s\S]*)\$\$|\\\[([\s\S]*)\\\]|\\\(([\s\S]*)\\\)|\$([^$]*)\$)\s*$/;
@@ -157,11 +160,74 @@ function looksLikeProse(tex) {
   return !MATH_SYNTAX.test(tex) && /[A-Za-z]{4,}\s/.test(tex);
 }
 
+// Stricter still for the saved HTML, where a wrong formula disfigures the text.
+// With no math syntax at all, a run of words is prose (a compact token such as
+// `x`, `2x` or `i, j` is not), and so is CJK text that names no TeX command.
+// Chinese needs no space before `$`, so "定价$9,其中$x$为变量" pairs the price
+// with the opening `$` of $x$ by the delimiter rules alone.
+const CJK = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}|[\u{3000}-\u{303f}\u{ff00}-\u{ffef}]/u;
+const isProse = (tex) => (CJK.test(tex) && !/\\[a-zA-Z]/.test(tex)) || (!MATH_SYNTAX.test(tex) && /\s/.test(tex) && /[A-Za-z]{2,}/.test(tex));
+
+/**
+ * findMathSpans() as the saved HTML needs it (math-svg.mjs). Two differences,
+ * both about a single `$`:
+ *
+ * - It pairs only with the next `$` of the run. When that one cannot close — a
+ *   space before it, a digit after it — the opening `$` is an ordinary
+ *   character and the scan moves on to it. findMathSpans() looks further for a
+ *   closing `$` instead, so in "costs $5 and $10, save $200. Math: $x_1 + x_2$"
+ *   it takes "5 and $10, save $200. Math: $x_1 + x_2" for one formula. The
+ *   markdown reads the same either way (the LaTeX comes back as the very text
+ *   it replaced); typeset, it would turn the prose into math.
+ * - What it holds must not be prose (isProse above).
+ *
+ * `$$…$$`, `\[…\]` and `\(…\)` are taken as they are.
+ */
+export function findStrictSpans(run) {
+  const spans = [];
+  let i = 0;
+  while (i < run.length) {
+    const ch = run[i];
+    if (ch === '\\') {
+      const open = run[i + 1];
+      const close = open === '[' ? '\\]' : open === '(' ? '\\)' : null;
+      const end = close ? run.indexOf(close, i + 2) : -1;
+      if (end >= 0) {
+        spans.push({ start: i, end: end + 2, display: open === '[', tex: run.slice(i + 2, end) });
+        i = end + 2;
+      } else {
+        i += 2; // an escaped character (such as \$) is never a delimiter
+      }
+    } else if (ch === '$' && run[i + 1] === '$') {
+      const end = run.indexOf('$$', i + 2);
+      if (end < 0) {
+        i += 2;
+      } else {
+        spans.push({ start: i, end: end + 2, display: true, tex: run.slice(i + 2, end) });
+        i = end + 2;
+      }
+    } else if (ch === '$' && run[i + 1] && !/\s/.test(run[i + 1])) {
+      const close = run.indexOf('$', i + 1);
+      const tex = close < 0 ? '' : run.slice(i + 1, close);
+      if (close < 0 || /\s/.test(run[close - 1]) || /\d/.test(run[close + 1] || '') || isProse(tex)) {
+        i++; // a currency sign; the `$` that could not close is next looked at as an opening one
+      } else {
+        spans.push({ start: i, end: close + 1, display: false, tex });
+        i = close + 1;
+      }
+    } else {
+      i++;
+    }
+  }
+  return spans;
+}
+
 // Text inside these is code, not prose: never scanned for TeX.
 const SKIP = new Set(['code', 'pre', 'kbd', 'samp', 'textarea', 'script', 'style', 'svg', 'math', 'noscript']);
 // TeX is matched within one block: `$` signs in two different paragraphs or
-// list items never pair up.
-const BLOCK = new Set([
+// list items never pair up. (math-svg.mjs uses the same blocks to tell a
+// display formula of its own from one inside a sentence.)
+export const BLOCK = new Set([
   'address', 'article', 'aside', 'blockquote', 'caption', 'center', 'dd', 'details', 'div', 'dl', 'dt',
   'figcaption', 'figure', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'nav',
   'ol', 'p', 'section', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
@@ -169,9 +235,11 @@ const BLOCK = new Set([
 
 /**
  * Replace formulas under `content` with tokens and return the store that
- * restoreMath() needs: `[{ tex, display }]`.
+ * restoreMath() needs: `[{ tex, display }]`. `findSpans` is the scanner for
+ * raw TeX in text: findMathSpans() for the markdown, findStrictSpans() for the
+ * saved HTML (math-svg.mjs).
  */
-export function protectMath(content, $) {
+export function protectMath(content, $, { findSpans = findMathSpans } = {}) {
   const store = [];
   const token = (tex, display) => `${TOKEN}${store.push({ tex, display }) - 1}@@`;
 
@@ -216,7 +284,7 @@ export function protectMath(content, $) {
       run += node.barrier ? '\n' : node.data;
     });
     if (!run.includes('$') && !run.includes('\\')) continue;
-    for (const { start, end, display, tex } of findMathSpans(run).reverse()) {
+    for (const { start, end, display, tex } of findSpans(run).reverse()) {
       // node holding a run offset (the last node that starts at or before it)
       const at = (offset) => {
         let k = -1;
