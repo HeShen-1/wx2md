@@ -19,7 +19,8 @@
  *
  * The markdown is the clean text source; the HTML/PDF render the ORIGINAL
  * styled DOM (brand colors, cards, quote boxes survive). Content is identical
- * across all three.
+ * across all three. Formulas of the other sources are LaTeX in the markdown
+ * and typeset SVG in the HTML/PDF (math-svg.mjs).
  *
  * Layout of the code: everything below is a function of its inputs, `run()`
  * at the bottom is the whole pipeline, and the CLI is the wrapper after it.
@@ -35,6 +36,7 @@ import { inferCodeLangs } from './code-lang.mjs';
 import { normalizeCodeBlocks } from './code-blocks.mjs';
 import { extractArticle, NoBodyError } from './sources.mjs';
 import { protectMath, restoreMath } from './math.mjs';
+import { typesetMath } from './math-svg.mjs';
 import * as cheerio from 'cheerio';
 import puppeteer from 'puppeteer';
 
@@ -589,7 +591,8 @@ ${bodyHtml}
 
 // Other sources bring no inline styles (their look lives in stylesheets that
 // are not saved), so the fallback layer above has to carry the whole layout:
-// headings, lists, tables, centered pictures, LaTeX shown as source.
+// headings, lists, tables, centered pictures, and LaTeX shown as source (a
+// formula MathJax could not typeset — the others are SVG, see math-svg.mjs).
 const ARTICLE_CSS = `
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, "Noto Sans", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "PingFang SC", "Microsoft YaHei", sans-serif; }
   h1, h2, h3, h4, h5, h6 { line-height: 1.4; margin: 1.6em 0 0.6em; font-weight: 600; }
@@ -813,8 +816,24 @@ export async function run(argv, { fetch: fetchImpl = fetch, now = new Date(), lo
 
   if (WANT_PDF) {
     const htmlPath = path.join(outDir, `${slugify(meta.title)}.html`);
-    await writeFile(htmlPath, styledHtml(localizeStyledImages(styledBodySrc, imgMap), meta, { url, fetched, ...htmlOpts }), 'utf8');
+    let bodyHtml = localizeStyledImages(styledBodySrc, imgMap);
+    let math = null;
+    if (article) {
+      // Other sources keep LaTeX in the markdown; the HTML/PDF show it typeset.
+      // WeChat never comes here: its formulas are SVG assets in the original DOM.
+      math = await typesetMath(bodyHtml);
+      bodyHtml = math.html;
+      if (math.css) htmlOpts.extraCss += math.css;
+    }
+    await writeFile(htmlPath, styledHtml(bodyHtml, meta, { url, fetched, ...htmlOpts }), 'utf8');
     log.log(`html   : ${htmlPath}`);
+    if (math?.error) {
+      log.warn(`  ! formulas not typeset, LaTeX source kept in html: ${math.error}`);
+    } else if (math?.rendered || math?.failed.length) {
+      const left = math.failed.length;
+      log.log(`math   : ${math.rendered} ${math.rendered === 1 ? 'formula' : 'formulas'} typeset in html/pdf${left ? `, ${left} shown as LaTeX source` : ''}`);
+      for (const f of math.failed) log.warn(`  ! formula not typeset, LaTeX source kept: ${f.tex.replace(/\s+/g, ' ').slice(0, 80)} (${f.error})`);
+    }
     const pdfPath = path.join(outDir, `${slugify(meta.title)}.pdf`);
     try {
       await render(htmlPath, pdfPath);

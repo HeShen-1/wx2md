@@ -467,6 +467,9 @@ async function convert({ file, html, url, finalUrl, args = [], serve = {}, fail 
 // `fetched` date and the "抓取于" header may differ between two runs.
 const undated = (s) => s.replace(/^fetched: .*$/m, 'fetched: X').replace(/（抓取于 \d{4}-\d{2}-\d{2}）/g, '（抓取于 X）');
 const hasLine = (md, line) => md.split('\n').includes(line);
+// fingerprint of a whole file (first 16 hex digits of its sha256): a value taken
+// from the build before formula typesetting (d5ad275) locks a file byte for byte
+const sha = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 const WX = 'https://mp.weixin.qq.com/s/tfTjNsRMB3EpHmQpBaOkgw';
 const failMissing = (u) => /missing_image/.test(u);
 
@@ -698,6 +701,168 @@ const e2eCases = [
     assert.ok(r.md.includes('[SmithDB](https://www.langchain.com/blog/introducing-smithdb)'), 'links absolute');
     for (const chrome of ['See what', 'Get a demo', 'Go back to blog', 'Arthur Stromquist', 'AUTHOR_NAME_EXCEPTIONS', 'min read']) assert.ok(!r.md.includes(chrome), `chrome leaked: ${chrome}`);
   }],
+  // ------------------------------------------------- typeset formulas (html/pdf) ----
+  // Non-WeChat formulas stay LaTeX in the markdown and are typeset into the html
+  // (math-svg.mjs, MathJax in Node, inline SVG). The cases below run the real
+  // renderer; the pdf step is stubbed as everywhere else.
+  ['formulas: markdown byte-identical to the build before typesetting, and the html too wherever the page has no formula', async () => {
+    // sha256 of what d5ad275 wrote for the same page: typesetting may change the
+    // html only where a formula is, and never the markdown.
+    for (const [file, url, md, html] of [
+      ['lilianweng.html', 'https://lilianweng.github.io/posts/2026-07-04-harness/', '114d369567865aad', ''],
+      ['generic.html', 'https://notes.example.org/2024/03/05/hello', '84b51753b7361397', ''],
+      ['anthropic.html', 'https://www.anthropic.com/research/effective-context-engineering-for-ai-agents', 'b1af8942c91689fc', '7822af39b940b3e6'],
+      ['openai.html', 'https://developers.openai.com/cookbook/examples/agents_sdk/context_personalization', '51f2d24a47b1c2db', 'da69b1b2b57a9ced'],
+    ]) {
+      const r = await convert({ file, url, pdf: true });
+      assert.equal(r.code, 0, r.log.join('\n'));
+      assert.equal(sha(r.md), md, `${file}: markdown drifted`);
+      if (!html) continue;
+      assert.equal(sha(r.html), html, `${file}: html of a page without formulas drifted`);
+      assert.ok(!/wx-math-svg|wx-math-failed|Typeset formulas|formulas typeset/.test(r.html + r.log.join('\n')), `${file}: nothing typeset, nothing added`);
+    }
+  }],
+  ["Lil' Log: the html shows every formula typeset as inline SVG; the markdown still carries the LaTeX", async () => {
+    const r = await convert({ file: 'lilianweng.html', url: 'https://lilianweng.github.io/posts/2026-07-04-harness/', pdf: true });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    const body = r.html.split('</header>')[1];
+    assert.ok(body.includes('<p>An MCE skill <span class="wx-math-svg" data-tex="s \\in \\mathcal{S}"><svg aria-label="s \\in \\mathcal{S}"') && body.includes('</svg></span> defines a context function'), 'an inline formula sits in its sentence, the TeX kept in an attribute (and as the image\'s name)');
+    assert.ok(body.includes('<div>\n<span class="wx-math-svg wx-math-display" data-tex="\\text{Inner: }c_s^*=\\arg\\max_{c_s}J_\\text{train}(c_s;s)\\quad\n\\text{Outer: }s^*=\\arg\\max_{s\\in\\mathcal{S}}J_\\text{val}(c_s^*)"><svg'), 'a display formula alone in its block');
+    assert.equal((body.match(/<span class="wx-math-svg" data-tex="/g) || []).length, 4, '4 inline formulas');
+    assert.equal((body.match(/<span class="wx-math-svg wx-math-display" data-tex="/g) || []).length, 1, '1 display formula');
+    assert.equal((body.match(/<svg /g) || []).length, 5, 'one SVG per formula');
+    assert.ok(!/@@MATH|\$|\\(mathcal|rho|arg|max|text)/.test(body.replace(/<svg [\s\S]*?<\/svg>/g, '').replace(/ data-tex="[^"]*"/g, '')), 'no LaTeX left as text');
+    assert.ok(r.html.includes('.wx-math-svg svg { max-width: 100%; height: auto; }'), 'the stylesheet of typeset formulas');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 5 formulas typeset in html/pdf'), 'summary line');
+    assert.equal(r.rendered.length, 1, 'pdf step reached');
+  }],
+  ['generic page: formulas that came as markup and raw TeX are all typeset; the prices around them stay text', async () => {
+    const r = await convert({ file: 'generic.html', url: 'https://notes.example.org/2024/03/05/hello', pdf: true });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    const body = r.html.split('</header>')[1];
+    const typeset = [...body.matchAll(/<span class="wx-math-svg[^"]*" data-tex="([^"]*)">/g)].map((m) => m[1]);
+    assert.deepEqual(typeset, ['x_1 + x_2', 'a&lt;b', 'ni', '\\begin{aligned}\n    a &amp;= b \\\\\n    c &amp;= d\n    \\end{aligned}', 'E = mc^2', '\\sum_{i=1}^n i', 'x^2', 'y_3'], 'the 8 formulas of the page, in document order');
+    assert.ok(body.includes('<p>Currency: costs $5 and $10, save $200 today. Math: <span class="wx-math-svg" data-tex="x_1 + x_2"><svg'), 'prices stay text; the formula between them is typeset');
+    assert.ok(body.includes('<span class="wx-math-svg wx-math-display" data-tex="\\begin{aligned}'), 'a $$ block gets a block of its own');
+    assert.ok(body.includes('Straddling math <span class="wx-math-svg" data-tex="ni"><svg'), 'a formula across inline elements');
+    assert.ok(body.includes('and display</p><div><span class="wx-math-svg wx-math-display" data-tex="\\sum_{i=1}^n i"><svg') && body.includes('<div><span class="wx-math-svg wx-math-display" data-tex="y_3"><svg'), 'a display formula that came as markup (script, MathML) keeps its block');
+    assert.ok(!body.includes('$$') && !body.includes('wx-math-display">'), 'formulas that came as markup (script, KaTeX, MathML) are typeset too');
+    assert.ok(body.includes('Inline dollars that are prose $TIME_HOME, export $X') && body.includes('<code>super()</code> and <samp>x_1</samp> and $not_math_here'), 'prose dollars and code untouched');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 8 formulas typeset in html/pdf'));
+  }],
+  ['literal dollars stay text — prices, a lone $, an escaped \\$, code, neighbouring table cells — while the formulas around them are typeset', async () => {
+    const r = await convert({
+      html: `<html lang="en"><head><meta property="og:title" content="Pricing notes"></head><body><article>
+<p>Plans cost $9, $124.70 and $2,000 a month; pay $5-$10 or $5–$10. A lone $ sign, an escaped \\$ sign, and shell like $TIME_HOME, export $X are prose.</p>
+<p>Each $x_i$ costs $a&lt;b$ when $n \\ge 2$; "costs $5 and $x^2$ today" keeps its price.</p>
+<p>Run <code>echo $HOME</code>; <code>$x^2$</code> stays code, and so do <kbd>$</kbd> and <samp>$a_1$</samp>.</p>
+<pre><code class="language-bash">total=$(($9 + $124.70)); echo "$$"</code></pre>
+<table><tr><th>Plan</th><th>Fee</th></tr><tr><td>$3</td><td>$5</td><td>$2,000</td></tr></table>
+<p>定义$9,其中$x$为变量。</p>
+<p>Last paragraph, long enough to pass as an article body.</p>
+</article></body></html>`,
+      url: 'https://notes.example.org/2026/06/01/pricing',
+      pdf: true,
+    });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.equal(sha(r.md), 'ceae4dd11a789767', 'markdown as before typesetting');
+    for (const piece of [
+      '<p>Plans cost $9, $124.70 and $2,000 a month; pay $5-$10 or $5–$10. A lone $ sign, an escaped \\$ sign, and shell like $TIME_HOME, export $X are prose.</p>',
+      '"costs $5 and <span class="wx-math-svg" data-tex="x^2"><svg',
+      '<code>$x^2$</code> stays code, and so do <kbd>$</kbd> and <samp>$a_1$</samp>',
+      '<pre><code class="language-bash">total=$(($9 + $124.70)); echo "$$"</code></pre>',
+      '<td>$3</td><td>$5</td><td>$2,000</td>',
+      '定义$9,其中<span class="wx-math-svg" data-tex="x"><svg',
+    ]) assert.ok(r.html.includes(piece), piece);
+    assert.deepEqual([...r.html.matchAll(/data-tex="([^"]*)"/g)].map((m) => m[1]), ['x_i', 'a&lt;b', 'n \\ge 2', 'x^2', 'x'], 'exactly the formulas, in document order');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 5 formulas typeset in html/pdf'));
+  }],
+  ['a formula MathJax rejects stays as LaTeX source, marked and listed; the conversion still succeeds', async () => {
+    const r = await convert({
+      html: `<html lang="en"><head><meta property="og:title" content="Broken math"></head><body><article>
+<p>Good $x^2$, then a broken one $\\frac{1}{2$ and a link $\\href{https://example.com}{x}$ that is not carried over.</p>
+<div>$$\\undefinedmacro + 1$$</div>
+<p>Last paragraph, long enough to pass as an article body.</p>
+</article></body></html>`,
+      url: 'https://notes.example.org/2026/06/01/broken',
+      pdf: true,
+    });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.equal(sha(r.md), 'e00a477f76de0d78', 'markdown as before typesetting: LaTeX kept');
+    const body = r.html.split('</header>')[1];
+    assert.ok(body.includes('<p>Good <span class="wx-math-svg" data-tex="x^2"><svg'), 'the good formula is typeset');
+    assert.equal((body.match(/<svg /g) || []).length, 1, 'only that one');
+    assert.ok(body.includes('<span class="wx-math wx-math-failed" data-tex="\\frac{1}{2" title="wx2md: not typeset, LaTeX source shown (Missing close brace)">$\\frac{1}{2$</span>'), 'inline: LaTeX source, marked, the reason on hover');
+    assert.ok(body.includes('<span class="wx-math wx-math-failed" data-tex="\\href{https://example.com}{x}" title="wx2md: not typeset, LaTeX source shown (Undefined control sequence \\href)">$\\href{https://example.com}{x}$</span>'), 'a link inside a formula is not carried into the page');
+    assert.ok(body.includes('<div><span class="wx-math wx-math-failed wx-math-display" data-tex="\\undefinedmacro + 1" title="wx2md: not typeset, LaTeX source shown (Undefined control sequence \\undefinedmacro)">$$ \\undefinedmacro + 1 $$</span></div>'), 'display: LaTeX source in a block of its own');
+    assert.ok(!r.html.includes('<a href="https://example.com">{x}'), 'no link from TeX');
+    assert.ok(hasLine(r.log.join('\n'), 'math   : 1 formula typeset in html/pdf, 3 shown as LaTeX source'), 'counted');
+    for (const line of [
+      '  ! formula not typeset, LaTeX source kept: \\frac{1}{2 (Missing close brace)',
+      '  ! formula not typeset, LaTeX source kept: \\href{https://example.com}{x} (Undefined control sequence \\href)',
+      '  ! formula not typeset, LaTeX source kept: \\undefinedmacro + 1 (Undefined control sequence \\undefinedmacro)',
+    ]) assert.ok(hasLine(r.log.join('\n'), line), `listed in document order: ${line}`);
+    assert.equal(r.rendered.length, 1, 'pdf step still reached');
+  }],
+  ['typeset html is self-contained: no script, stylesheet, web font or remote resource, and nothing is fetched for it', async () => {
+    const url = 'https://lilianweng.github.io/posts/2026-07-04-harness/';
+    const r = await convert({ file: 'lilianweng.html', url, pdf: true });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.deepEqual(r.requests.map((q) => q.url), [url, 'https://lilianweng.github.io/posts/2026-07-04-harness/openai-agent-loop.png', 'https://lilianweng.github.io/posts/2026-07-04-harness/ace.png'], 'the page and its images: typesetting fetches nothing');
+    assert.ok(!/<script|<link|@font-face|@import|url\(|<image\b/i.test(r.html), 'no script, stylesheet, font face, CSS url or image element');
+    for (const [, ref] of r.html.matchAll(/\bsrc="([^"]*)"/g)) assert.ok(/^assets\//.test(ref), `the page loads local files only: ${ref}`);
+    for (const [, ref] of r.html.matchAll(/<use [^>]*xlink:href="([^"]*)"/g)) assert.ok(ref.startsWith('#MJX-'), `glyphs are defined in the page itself: ${ref}`);
+    assert.ok(r.html.includes('stroke="currentColor"') && r.html.includes('fill="currentColor"'), 'formulas follow the text colour');
+  }],
+  ['WeChat page with dollar signs: markdown and html exactly as before typesetting; the math pass never runs', async () => {
+    const r = await convert({
+      html: '<html><body><meta property="og:title" content="价格与公式"><div id="activity-name">价格与公式</div><div id="js_name">测试号</div><div id="js_content"><section><p>套餐 $9 起，另一档 $124.70；预算 $2,000。公式 $x^2$ 和 $$y$$ 原样保留，转义 \\$ 也一样， lone $ 也是。</p><p>运行 <code>echo $HOME</code>，单价 <code>$5</code>。</p><pre><code>price = $1 + $2  # $$x$$</code></pre></section></div></body></html>',
+      url: 'https://mp.weixin.qq.com/s/DOLLARS',
+      pdf: true,
+    });
+    assert.equal(r.code, 0, r.log.join('\n'));
+    assert.equal(
+      undated(r.md).trimEnd(),
+      [
+        '---', 'title: "价格与公式"', 'account: "测试号"', 'fetched: X', 'source: https://mp.weixin.qq.com/s/DOLLARS', '---', '',
+        '# 价格与公式', '',
+        '套餐 $9 起，另一档 $124.70；预算 $2,000。公式 $x^2$ 和 $$y$$ 原样保留，转义 \\\\$ 也一样， lone $ 也是。', '',
+        '运行 `echo $HOME`，单价 `$5`。', '',
+        '```', 'price = $1 + $2  # $$x$$', '```',
+      ].join('\n'),
+      'markdown: every dollar sign kept as text',
+    );
+    assert.equal(sha(r.html), '908e9ff30d53a93d', 'html as before typesetting');
+    assert.ok(r.html.includes('<p>套餐 $9 起，另一档 $124.70；预算 $2,000。公式 $x^2$ 和 $$y$$ 原样保留，转义 \\$ 也一样， lone $ 也是。</p>'), 'prices, $x^2$ and $$y$$ as text');
+    assert.ok(!/<svg|wx-math|typeset/.test(r.html + r.log.join('\n')), 'the math pass did not run');
+    assert.equal(r.assets.length, 0, 'no assets');
+  }],
+  ['typesetMath: a body without a formula comes back as the same string and the renderer is never loaded', async () => {
+    for (const body of [
+      '<p>Plans cost $9, $124.70 and $2,000; a lone $ and an escaped \\$ sign.</p>',
+      '<p>Shell prose: $TIME_HOME, export $X</p>',
+      '<p><code>$x^2$</code></p><pre>$$x$$</pre><p><kbd>$</kbd><samp>$a_1$</samp></p>',
+      '<table><tr><td>$3</td><td>$5</td></tr></table>',
+      '<p>No math at all, just <strong>text</strong> &amp; entities.</p>',
+    ]) {
+      const r = await typesetMath(body, { load: () => { throw new Error('the renderer must not be loaded'); } });
+      assert.deepEqual(r, { html: body, css: '', rendered: 0, failed: [], error: '' }, body);
+    }
+  }],
+  ['typesetMath: a display formula on a line of its own gets a block (the <br>s around it go); one in a sentence stays inline', async () => {
+    const r = await typesetMath('<p>Before:<br>\n$$c = d$$\n<br>After the formula.</p><p>Then $$e = f$$ in a sentence.</p><p><img src="x.png"> $$g = h$$</p><li>$$k = l$$</li>');
+    assert.deepEqual({ rendered: r.rendered, failed: r.failed.length, error: r.error }, { rendered: 4, failed: 0, error: '' });
+    assert.equal(
+      r.html.replace(/<svg [\s\S]*?<\/svg>/g, '<SVG>'),
+      '<p>Before:\n<span class="wx-math-svg wx-math-display" data-tex="c = d"><SVG></span>\nAfter the formula.</p><p>Then <span class="wx-math-svg" data-tex="e = f"><SVG></span> in a sentence.</p><p><img src="x.png"> <span class="wx-math-svg" data-tex="g = h"><SVG></span></p><li><span class="wx-math-svg wx-math-display" data-tex="k = l"><SVG></span></li>',
+      'block layout only where the formula has a line to itself',
+    );
+  }],
+  ['typesetMath: without the renderer the body is returned untouched and the error is reported', async () => {
+    const body = '<p>Value $x^2$ here.</p>';
+    const r = await typesetMath(body, { load: async () => { throw new Error('Cannot find module'); } });
+    assert.deepEqual(r, { html: body, css: '', rendered: 0, failed: [], error: 'Cannot find module' });
+  }],
   ['date, folder and delimiter helpers', async () => {
     for (const [input, want] of [
       ['2026-09-22T02:39:53.000Z', '2026-09-22'], ['2025-09-29T00:00:00+00:00', '2025-09-29'], ['2026-07-04', '2026-07-04'],
@@ -738,6 +903,7 @@ const bodyOf = (md) => md.replace(/^---\n[\s\S]*?\n---\n/, '');
 const { run } = await import('./wx2md.mjs'); // after WX2MD_OUT is set: the module reads it on import
 const { normaliseDate, folderFor, matchSite } = await import('./sources.mjs');
 const { findMathSpans, findStrictSpans } = await import('./math.mjs');
+const { typesetMath } = await import('./math-svg.mjs'); // imports MathJax lazily, on the first formula
 for (const [name, fn] of e2eCases) {
   try {
     await fn();

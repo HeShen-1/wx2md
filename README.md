@@ -102,7 +102,8 @@ platform: "掘金"   # 仅非微信文章有,固定是最后一个键
 | --- | --- |
 | `wx2md.mjs` | 整条管线和 CLI。`run()` 可被 import(`test.mjs` 用桩替代网络与 PDF 渲染来驱动它),只有直接执行时才当命令行用 |
 | `sources.mjs` | 非微信来源:站点表、正文提取、去页面杂物、元数据、链接/图片/代码归一化 |
-| `math.mjs` | 公式保成 LaTeX:`<script type="math/tex">`、KaTeX、带 TeX 源的 MathML,以及正文里的裸 TeX |
+| `math.mjs` | 公式保成 LaTeX:`<script type="math/tex">`、KaTeX、带 TeX 源的 MathML,以及正文里的裸 TeX。裸 TeX 有两个扫描器:md 用 `findMathSpans()`,HTML 排版用更严的 `findStrictSpans()` |
+| `math-svg.mjs` | 非微信文章的 HTML/PDF 公式排版:在 Node 里用 MathJax 把 LaTeX 排成内联 SVG(字形轮廓,看页面和打印都不需要字体、样式表或脚本),不联网,不新增文件 |
 | `code-blocks.mjs` / `code-lang.mjs` | 代码块归一化(微信修补 / 其他来源逐字保留)、围栏语言推断 |
 | `render-pdf.mjs` | 从已有的 md 重出 PDF |
 | `test.mjs` + `fixtures/` | 测试:`fixtures/` 是裁剪过的真实页面(只留结构和短摘录,图片地址保留但不下载) |
@@ -121,7 +122,8 @@ platform: "掘金"   # 仅非微信文章有,固定是最后一个键
 - 只读服务端返回的 HTML(plain fetch,不执行 JS)。需要登录、人机验证或靠 JS 才出正文的页面拿不到正文,报错退出(退出码 2),不写任何文件。
 - 暂不支持的站点(2026-12-01 实测):知乎专栏 `zhuanlan.zhihu.com`(plain fetch 返回 403,headless Chrome 被重定向到"安全验证"页)、Hugging Face `huggingface.co`(连接被重置)、腾讯云开发者社区 `cloud.tencent.com/developer`(没有稳定的正文容器)。
 - HTML/PDF 是"文章 DOM + 兜底样式":不保存站点自己的样式表,版式统一(标题、代码块、表格、引用、居中图片可读),不是原站的样子;页面上靠 JS 才显示的内容(淡入、折叠面板)直接展开。
-- 公式在 md 里是 LaTeX(Obsidian 可渲染);在 HTML/PDF 里是 LaTeX 源码文本,没有排版成公式(没有离线公式渲染器,也不为此加依赖)。只有 MathML、没有任何 TeX 源的公式不转 LaTeX。
+- 公式在 md 里是 LaTeX(Obsidian 可渲染)。非微信文章的 HTML/PDF 用 MathJax 在 Node 里把它们排成内联 SVG(`math-svg.mjs`):离线、自包含 —— 打开 HTML、打印 PDF 都不加载字体、样式表或脚本,输出目录也不多出文件。渲染器排不了的公式原样显示 LaTeX 源码(浅红底标记),并在汇总里逐条列出(`! formula not typeset…`),不影响退出码。只有 MathML、没有任何 TeX 源的公式不转 LaTeX,也就不排版(由浏览器自己渲染)。
+- 公式排版的边界:用到 `\href`、`\url`、`\class`、`\style`、`\includegraphics`、`\require` 的公式不排(这些宏能把链接、样式或外部资源带进保存的页面),按"排不了"处理;比版心还宽的行间公式整体缩小到页宽,不折行(MathJax 3 没有自动折行);`$5 and $10` 这类价格、`<code>`/`<pre>` 里的 `$` 永远不当公式,中文与价格紧挨着 `$x$` 写时也只排 `$x$`。依赖的 `mathjax-full@3` 在 npm 上标为 deprecated(官方转向 v4 的 `@mathjax/src`):选 3 是因为同步 API、安装体积约为 v4 的一半、对页面上不规范的 TeX 更宽容;换渲染器只动 `math-svg.mjs` 一个函数。
 - 去杂物靠结构(标签、`role`、class 词元),站点改版后可能漏掉新的推广块。保护措施:占正文文字一半以上的节点不删,按 class 删只删小块,宁可多留也不误删正文。
 - InfoQ 文末的"会议推荐/活动推荐/课程推荐/直播推荐/专题推荐"推广块会裁掉,但只裁短尾(最多 6 个块、800 字以内);作者自己写的长推荐文字保留。
 - 站点首页(路径就是 `/`)不会当成文章保存:通用兜底在首页上能找到大段文字,但那是一列文章,报错退出。
@@ -179,6 +181,7 @@ fixture 测试 `test.mjs` 覆盖映射表每一行:`node test.mjs`。
 | `hidden`、`visibility:hidden`、`opacity:0` 等隐藏样式 | 内容保留,去掉隐藏声明 | 预处理 |
 | `<script type="math/tex">`、KaTeX、带 TeX 源的 MathML | `$…$` / `$$…$$` | `math.mjs` |
 | 正文里的裸 TeX(`$…$`、`$$…$$`、`\(…\)`、`\[…\]`,MathJax 页面常见) | 原样保留为 LaTeX:先换成占位符,绕过 turndown 的转义;`$5 and $10` 这类价格不会误判 | `math.mjs` |
+| 以上公式在非微信文章的 HTML/PDF 里 | 排成内联 SVG(`<span class="wx-math-svg" data-tex="…">`,独占一块的行间公式加 `wx-math-display`),TeX 留在 `data-tex` 里;裸 TeX 的判定比 md 严(单个 `$` 只和下一个 `$` 配对),排不了的留 LaTeX 源码 | `math-svg.mjs` |
 | `<pre>` 带 language 类 / `data-language`(highlight.js、Prism、Shiki、rouge) | 围栏带上声明的语言;声明为 `text`/`plaintext` 的保持裸围栏,再按内容推断 | `sources.mjs` + `code-lang.mjs` |
 | 代码块文本 | 逐字保留:不补关键词空格(`super()` 不会被改写),不去行尾空白,空行不合并 | `code-blocks.mjs`(`verbatim`) |
 | 裸 `<pre>`(无 `<code>`) | 一律按围栏代码(不做微信那种"中文散文降级为段落") | `code-blocks.mjs` |
@@ -194,6 +197,7 @@ fixture 测试 `test.mjs` 覆盖映射表每一行:`node test.mjs`。
 1. 微信规则的镜像测试:标签映射表每一行、md 后处理、代码语言推断。
 2. 真实管线端到端:`fixtures/` 里是 2026-12-01 抓下来再裁剪的真实页面(只留页面结构和每块的短摘录,图片地址保留但不下载),每个来源一个用例(美团、掘金、InfoQ、Anthropic、OpenAI、Lil' Log、Simon Willison、LangChain);`fixtures/generic.html` 是手写的合成页面,覆盖通用兜底的各种构造。
 3. 微信回归:`fixtures/wechat/expected.md` 和 `expected.html` 是加入多来源支持**之前**的构建(`cc0448d`)对同一份页面产出的结果,测试断言现在的输出除 `fetched:` 日期外逐字相同。
+4. 公式排版:真跑 MathJax —— 行内与行间公式、由标记(KaTeX / MathML / `math/tex`)来的公式都被排成 SVG;价格、代码里的 `$` 原样不动;排不了的公式回退成 LaTeX 源码并列在汇总里;无公式的页面和微信页面与加入排版**之前**的构建(`d5ad275`)逐字节相同(sha256 指纹断言,md 也是);生成的 HTML 里没有脚本、样式表、字体或远程资源。
 
 ## 图名(caption)识别规则
 
