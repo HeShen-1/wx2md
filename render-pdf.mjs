@@ -14,26 +14,16 @@
 //   与 Obsidian 的 callout 内 markdown 解析保持一致。
 // - <details> 打印默认收起,渲染前强制 open,否则折叠内容在 PDF 里丢失。
 // - pdfHtml 模板与 wx2md.mjs 保持一致;改版式请两处同步。
+//
+// Layout of the code: everything below is a function of its inputs, `run()`
+// is the whole script, and the CLI is the wrapper after it. test.mjs imports
+// run() and drives it with a stand-in for the PDF step.
 import { readFile, writeFile, rm } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Marked } from 'marked';
 import puppeteer from 'puppeteer';
-
-const mdPath = process.argv[2];
-if (!mdPath) { console.error('usage: node render-pdf.mjs <article.md> [out.pdf]'); process.exit(1); }
-const pdfPath = process.argv[3] || mdPath.replace(/\.md$/, '.pdf');
-
-const raw = await readFile(mdPath, 'utf8');
-const fm = raw.match(/^---\n([\s\S]*?)\n---\n/);
-if (!fm) { console.error('no frontmatter found'); process.exit(1); }
-const meta = {};
-for (const line of fm[1].split('\n')) {
-  const kv = line.match(/^(\w+):\s*"?(.*?)"?\s*$/);
-  if (kv) meta[kv[1]] = kv[2];
-}
-const url = meta.source || '';
-const fetched = meta.fetched || '';
-let bodyMd = raw.slice(fm[0].length).trim();
 
 // --- callout → styled div (marked 只认 blockquote,渲染不出 Obsidian 效果) ---
 const CALLOUT_COLORS = {
@@ -76,23 +66,37 @@ function transformCallouts(md, marked) {
   }
   return out.join('\n');
 }
-const mdParser = new Marked({
-  renderer: {
-    heading({ tokens, depth }) {
-      const text = this.parser.parseInline(tokens);
-      const id = text.replace(/<[^>]+>/g, '').replace(/"/g, '&quot;').replace(/\s+/g, ' ').trim();
-      return `<h${depth} id="${id}">${text}</h${depth}>\n`;
+
+// heading renderer 与 wx2md.mjs 相同,供文内锚点跳转
+function createParser() {
+  return new Marked({
+    renderer: {
+      heading({ tokens, depth }) {
+        const text = this.parser.parseInline(tokens);
+        const id = text.replace(/<[^>]+>/g, '').replace(/"/g, '&quot;').replace(/\s+/g, ' ').trim();
+        return `<h${depth} id="${id}">${text}</h${depth}>\n`;
+      },
     },
-  },
-});
-bodyMd = transformCallouts(bodyMd, mdParser);
+  });
+}
 
-// --- md → html(heading renderer 与 wx2md.mjs 相同,供文内锚点跳转) ---
-const bodyHtml = mdParser.parse(bodyMd);
+// --- md → html ---
+function renderHtml(md) {
+  const fm = md.match(/^---\n([\s\S]*?)\n---\n/);
+  const meta = {};
+  for (const line of fm[1].split('\n')) {
+    const kv = line.match(/^(\w+):\s*"?(.*?)"?\s*$/);
+    if (kv) meta[kv[1]] = kv[2];
+  }
+  const url = meta.source || '';
+  const fetched = meta.fetched || '';
+  const bodyMd = md.slice(fm[0].length).trim();
+  const parser = createParser();
+  const bodyHtml = parser.parse(transformCallouts(bodyMd, parser));
 
-const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-const html = `<!doctype html>
+  return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>${escapeHtml(meta.title || '')}</title>
 <style>
@@ -149,29 +153,66 @@ const html = `<!doctype html>
 </header>
 ${bodyHtml}
 </div></body></html>`;
+}
 
-const htmlPath = pdfPath.replace(/\.pdf$/, '.render.html');
-await writeFile(htmlPath, html, 'utf8');
-
-const browser = await puppeteer.launch({
-  args: ['--no-sandbox', '--disable-setuid-sandbox', '--font-render-hinting=none'],
-});
-try {
-  const page = await browser.newPage();
-  await page.goto('file://' + htmlPath, { waitUntil: 'networkidle0', timeout: 60000 });
-  await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true; }));
-  await page.pdf({
-    path: pdfPath,
-    format: 'A4',
-    printBackground: true,
-    margin: { top: '16mm', bottom: '18mm', left: '15mm', right: '15mm' },
-    displayHeaderFooter: true,
-    headerTemplate: '<div></div>',
-    footerTemplate:
-      '<div style="font-family:\'WenQuanYi Micro Hei\',\'Noto Sans CJK SC\',sans-serif;font-size:10px;width:100%;text-align:center;color:#8a94a0;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>',
+// --- html → pdf ---
+async function printPdf(htmlPath, pdfPath) {
+  const browser = await puppeteer.launch({
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--font-render-hinting=none'],
   });
-  console.log(`pdf    : ${pdfPath}`);
-} finally {
-  await browser.close();
-  await rm(htmlPath, { force: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto('file://' + htmlPath, { waitUntil: 'networkidle0', timeout: 60000 });
+    await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true; }));
+    await page.pdf({
+      path: pdfPath,
+      format: 'A4',
+      printBackground: true,
+      margin: { top: '16mm', bottom: '18mm', left: '15mm', right: '15mm' },
+      displayHeaderFooter: true,
+      headerTemplate: '<div></div>',
+      footerTemplate:
+        '<div style="font-family:\'WenQuanYi Micro Hei\',\'Noto Sans CJK SC\',sans-serif;font-size:10px;width:100%;text-align:center;color:#8a94a0;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>',
+    });
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * The whole script. `argv` is what follows `node render-pdf.mjs`; `log` and
+ * `renderPdf(htmlPath, pdfPath)` are seams for test.mjs. Returns the exit
+ * code: 0 ok, 1 bad usage or no frontmatter.
+ */
+export async function run(argv, { log = console, renderPdf = printPdf } = {}) {
+  const mdPath = argv[0];
+  if (!mdPath) { log.error('usage: node render-pdf.mjs <article.md> [out.pdf]'); return 1; }
+  const pdfPath = argv[1] || mdPath.replace(/\.md$/, '.pdf');
+
+  const raw = await readFile(mdPath, 'utf8');
+  if (!/^---\n[\s\S]*?\n---\n/.test(raw)) { log.error('no frontmatter found'); return 1; }
+  const html = renderHtml(raw);
+  const htmlPath = pdfPath.replace(/\.pdf$/, '.render.html');
+  await writeFile(htmlPath, html, 'utf8');
+
+  try {
+    await renderPdf(htmlPath, pdfPath);
+    log.log(`pdf    : ${pdfPath}`);
+  } finally {
+    await rm(htmlPath, { force: true });
+  }
+  return 0;
+}
+
+// ------------------------------------------------------------------- cli ----
+// Imported (test.mjs) the module only exports run(); executed it is the CLI.
+const isMain = (() => {
+  try {
+    return !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(path.resolve(process.argv[1]))).href;
+  } catch {
+    return false;
+  }
+})();
+if (isMain) {
+  run(process.argv.slice(2)).then((code) => process.exit(code));
 }
