@@ -79,7 +79,7 @@ function buildTurndown(imgMap) {
   td.addRule('wechat-table-cell', {
     filter: ['th','td'],
     replacement: (content, node) =>
-      `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim()} |`,
+      `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim().replace(/(?<!\\)\|/g, '\\|')} |`,
   });
   return td;
 }
@@ -261,6 +261,7 @@ function dedupeInlineLinks(md) {
   return md
     .split('\n')
     .map((line) => {
+      if (line.startsWith('| ') && line.endsWith(' |')) return line;
       const re = /\[([^\]]*)\]\((https?:[^)\s]+)\)/g;
       const urls = new Map();
       for (const m of line.matchAll(re)) {
@@ -487,6 +488,30 @@ const e2eCases = [
     assert.equal(r.requests.length, 11, 'page + 7 images + 3 attempts for the failing one');
     assert.ok(r.requests.every((q) => q.headers.Referer === 'https://mp.weixin.qq.com/'), 'every WeChat request keeps the WeChat Referer');
     assert.equal(r.rendered.length, 1, 'pdf step reached');
+  }],
+  ['WeChat Feishu tables use the first td row as labels and keep cell boundaries', async () => {
+    const r = await convert({ file: 'wechat/feishu.html', url: WX });
+    assert.equal(r.code, 0);
+    assert.ok(r.md.includes([
+      '| 做法 |目的 |', '| --- | --- |',
+      '| <strong>稳定内容</strong> |A \\| B |', '|  |*运行* `ls \\| grep x` |',
+      '| [来源甲](https://example.org/) |[来源乙](https://example.org/) |',
+    ].join('\n')), 'table labels, order, emphasis, literal pipes and empty cells');
+    assert.ok(r.md.includes('<table id="merged">') && r.md.includes('rowspan="2"'));
+    assert.ok(r.md.includes('<table id="plain">') && hasLine(r.md, '空表说明'));
+    assert.ok(r.html.includes('<td><span key="434">'), 'the styled HTML keeps the original td');
+  }],
+  ['WeChat Feishu heading runs preserve real headings, prose formatting and image-only paragraphs', async () => {
+    const r = await convert({ file: 'wechat/feishu.html', url: WX });
+    assert.equal(r.code, 0);
+    assert.deepEqual(r.md.split('\n').filter(line => /^##(?: |$)/.test(line)), [
+      '## <strong>第一层</strong>', '## <strong>第二层</strong>', '## 相邻的小标题',
+      '## 独立标题：', '## 没有排版标记的长标题也应当完整保留。',
+    ]);
+    assert.ok(hasLine(r.md, '这一层适合用会话启动快照来理解。'));
+    assert.ok(hasLine(r.md, '`当前源码`，默认路径：'));
+    assert.ok(hasLine(r.md, '<div align="center"><img src="assets/img-001.jpg" alt="快照"></div>'));
+    assert.ok(r.html.includes('<h2 data-pm-slice="0 0 []"><code><span leaf="">当前源码'));
   }],
   ['WeChat URL without #js_content still fails with the original error', async () => {
     const r = await convert({ html: '<html><body><div>环境异常</div></body></html>', url: 'https://mp.weixin.qq.com/s/verify' });

@@ -130,6 +130,45 @@ function preprocessWeirdTags(content, url) {
   });
 }
 
+// Feishu exports rectangular data tables with keyed text leaves even in the
+// label row. GFM only recognises that row if the cells are th elements.
+function normalizeFeishuTables(content, $) {
+  for (const table of content.find('table').get()) {
+    const $table = $(table);
+    const sections = $table.children();
+    if (sections.length !== 1 || !sections.is('tbody') || $table.parents('table').length) continue;
+    const rows = sections.children('tr');
+    const labels = rows.first().children('td').get();
+    if (rows.length < 2 || !labels.length ||
+        !labels.every(cell => $(cell).find('span[key] span[leaf]').length && $(cell).text().trim())) continue;
+    if ($table.find('th, [colspan]:not([colspan="1"]), [rowspan]:not([rowspan="1"])').length ||
+        $table.find('td :not(span, p, section, br, a, code, em, i, strong, b, s, strike, del, u, sub, sup, mark, kbd)').length ||
+        !rows.get().every(row => $(row).children('td').length === labels.length)) continue;
+    for (const cell of labels) cell.name = 'th';
+  }
+}
+
+// In a Feishu paste, a styled chapter title can be immediately followed by
+// prose and a picture in identical h2 wrappers. Keep the title as the anchor
+// and only demote its consecutive unstyled, sentence-ending or blank leaves.
+function normalizeFeishuHeadings(content, $) {
+  const heading = 'h2[data-pm-slice="0 0 []"]';
+  for (const el of content.find(heading).get()) {
+    const title = $(el);
+    const styled = title.children('span[leaf]').children('span[textstyle]');
+    const style = styled.attr('style') || '';
+    if (!/font-size\s*:/i.test(style) || !/font-weight\s*:\s*(?:bold|700)\b/i.test(style) ||
+        styled.text() !== title.text()) continue;
+    for (let next = title.next(); next.is(heading); next = next.next()) {
+      if (!next.find('span[leaf]').length || next.is('[style]') ||
+          next.find('[textstyle], strong, b, [style*="font-size"], [style*="font-weight"]').length) break;
+      const text = next.text().trim();
+      if (text && !/[。：]$/.test(text)) break;
+      next.get(0).name = 'p';
+    }
+  }
+}
+
 // ------------------------------------------------- styled emphasis ----
 // The WeChat editor marks bold/italic with inline styles on <span>, not with
 // <strong>/<em> (one article: 229 bold spans vs 10 <strong> tags). turndown
@@ -323,7 +362,7 @@ function cjkSafeStrong(md) {
 }
 
 // ------------------------------------------------------------- markdown ----
-function buildTurndown(imgMap, { escapeCellPipes = false } = {}) {
+function buildTurndown(imgMap) {
   const td = new TurndownService({
     headingStyle: 'atx',
     hr: '---',
@@ -421,20 +460,13 @@ function buildTurndown(imgMap, { escapeCellPipes = false } = {}) {
     replacement: (content) => `\n\n${content}\n\n`,
   });
   // WeChat wraps cell contents in block elements (<p>/<section>), so the gfm
-  // plugin emits newlines inside cells and GFM rows shatter. Flatten to one line.
+  // plugin emits newlines inside cells and GFM rows shatter. Flatten to one
+  // line and protect literal pipes ("ls | grep") from opening another cell.
   td.addRule('wechat-table-cell', {
     filter: ['th', 'td'],
     replacement: (content, node) =>
-      `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim()} |`,
+      `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim().replace(/(?<!\\)\|/g, '\\|')} |`,
   });
-  // Other sources: a literal "|" inside a cell ("ls | grep") would open a column.
-  if (escapeCellPipes) {
-    td.addRule('article-table-cell', {
-      filter: ['th', 'td'],
-      replacement: (content, node) =>
-        `${node.previousElementSibling ? '' : '| '}${content.replace(/\s*\n+\s*/g, ' ').trim().replace(/(?<!\\)\|/g, '\\|')} |`,
-    });
-  }
   return td;
 }
 
@@ -501,6 +533,7 @@ function dedupeInlineLinks(md) {
   return md
     .split('\n')
     .map((line) => {
+      if (line.startsWith('| ') && line.endsWith(' |')) return line; // distinct cells can link to the same URL
       const re = /\[([^\]]*)\]\((https?:[^)\s]+)\)/g;
       const urls = new Map();
       for (const m of line.matchAll(re)) {
@@ -728,6 +761,8 @@ export async function run(argv, { fetch: fetchImpl = fetch, now = new Date(), lo
     // cards, inline SVGs), while the markdown pipeline continues on the mutated
     // tree below.
     styledBodySrc = content.html() || '';
+    normalizeFeishuTables(content, $);
+    normalizeFeishuHeadings(content, $);
     promoteStyledEmphasis(content);
 
     meta = pickMeta(html, $);
@@ -801,7 +836,7 @@ export async function run(argv, { fetch: fetchImpl = fetch, now = new Date(), lo
     mathStore = protectMath(content, $); // turndown escapes TeX: swap formulas for inert tokens first
     if (mathStore.length) log.log(`math   : ${mathStore.length} formulas kept as LaTeX`);
   }
-  const td = buildTurndown(imgMap, { escapeCellPipes: !!article });
+  const td = buildTurndown(imgMap);
   let bodyMd = td.turndown(content.html() || '');
   // WeChat editors never carry the code language — infer it per fenced block
   // (code-lang.mjs) so the md ships tagged fences; unknown blocks stay bare.
